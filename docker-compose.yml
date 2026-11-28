@@ -1,0 +1,10 @@
+services:
+  app:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"], interval: 15s, timeout: 3s, retries: 5 }
