@@ -9,6 +9,13 @@ import {
 import { recordToRow, checkPlausibilityClient } from './state/helpers';
 import { LABELS } from './state/i18n';
 import { buildReadbackFromRecord } from './state/readback';
+import {
+  firstMissingField,
+  getFollowupQuestion,
+  resolveSampleDates,
+  applySampleFollowupAnswer,
+  mergeLiveFollowupRecord,
+} from './state/followup';
 import { speak, cancelSpeech } from './hooks/useTTS';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useUpload } from './hooks/useUpload';
@@ -30,6 +37,7 @@ function App() {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [showSampleMenu, setShowSampleMenu] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+  const [sampleAnswerText, setSampleAnswerText] = useState('');
   const [ttsFallbackNote, setTtsFallbackNote] = useState('');
   const [currentRecords, setCurrentRecords] = useState<ExtractionRecord[]>([]);
   const [currentRecordIndex, setCurrentRecordIndex] = useState(0);
@@ -44,6 +52,7 @@ function App() {
   const [accessCodeError, setAccessCodeError] = useState('');
 
   const pendingContextRef = useRef<'extract' | 'consent' | 'confirm' | 'correct' | 'followup'>('extract');
+  const pendingFollowupFieldRef = useRef<string>('');
   const t = LABELS[language];
 
   const loadInitialData = useCallback(async () => {
@@ -105,6 +114,7 @@ function App() {
       ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
       : `${prefix}${formattedReadback}`;
 
+    setSampleAnswerText('');
     setMicState('speaking');
     setStatusMessage(displayMessage);
     await speak(formattedReadback, lang, setTtsFallbackNote);
@@ -135,11 +145,15 @@ function App() {
     setRows((prev) => [newRow, ...prev]);
   }, [offlineMode, sampleMode]);
 
-  const advanceOrFinishRecords = useCallback(async (records: ExtractionRecord[], currentIdx: number) => {
+  const advanceOrFinishRecords = useCallback(async (
+    records: ExtractionRecord[],
+    currentIdx: number,
+    langOverride?: Language
+  ) => {
     const nextIdx = currentIdx + 1;
     if (nextIdx < records.length) {
       setCurrentRecordIndex(nextIdx);
-      await promptRecordConfirmation(records, nextIdx);
+      await promptRecordConfirmation(records, nextIdx, langOverride);
     } else {
       setCurrentRecords([]);
       setCurrentRecordIndex(0);
@@ -154,6 +168,7 @@ function App() {
       saveRecordRow(rec);
       setStatusMessage(offlineMode ? LABELS[language].savedOffline : LABELS[language].saved);
       setTtsFallbackNote('');
+      setSampleAnswerText('');
       await advanceOrFinishRecords(currentRecords, currentRecordIndex);
     } else {
       setMicState('idle');
@@ -163,8 +178,12 @@ function App() {
   const handleCancelAction = useCallback(async () => {
     setStatusMessage(LABELS[language].cancelled);
     setTtsFallbackNote('');
+    setSampleAnswerText('');
     await advanceOrFinishRecords(currentRecords, currentRecordIndex);
   }, [language, currentRecords, currentRecordIndex, advanceOrFinishRecords]);
+
+  // Ref to startRecording so handleRecordingComplete can reopen the mic after follow-up TTS
+  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
 
   // ========== Audio recording handler ==========
   const handleRecordingComplete = useCallback(async (blob: Blob) => {
@@ -226,6 +245,44 @@ function App() {
     try {
       const response: ExtractAPIResponse = await postExtract(blob, language, today);
 
+      if (context === 'followup') {
+        const currentRec = currentRecords[currentRecordIndex];
+        const merged = mergeLiveFollowupRecord(
+          currentRec,
+          response.records[0],
+          pendingFollowupFieldRef.current
+        );
+        const updatedRecords = currentRecords.map((r, i) => (i === currentRecordIndex ? merged : r));
+        setCurrentRecords(updatedRecords);
+
+        const nextMissing = firstMissingField(merged);
+        if (nextMissing && followupCount < 2) {
+          const question = getFollowupQuestion(nextMissing, language);
+          setFollowupCount((c) => c + 1);
+          pendingFollowupFieldRef.current = nextMissing;
+          setMicState('speaking');
+          setStatusMessage(question);
+          await speak(question, language, setTtsFallbackNote);
+          pendingContextRef.current = 'followup';
+          setMicState('listening');
+          setStatusMessage(lt.answerPrompt);
+          await startRecordingRef.current();
+          return;
+        }
+
+        if (nextMissing && followupCount >= 2) {
+          saveRecordRow(merged, offlineMode ? 'Pending sync' : 'Incomplete');
+          setCurrentRecords([]);
+          setFollowupCount(0);
+          setMicState('idle');
+          setStatusMessage(lt.incompleteSaved);
+          return;
+        }
+
+        await promptRecordConfirmation(updatedRecords, currentRecordIndex);
+        return;
+      }
+
       if (response.records.length === 0) {
         const nextRetry = emptyRetryCount + 1;
         if (nextRetry <= 2) {
@@ -257,26 +314,20 @@ function App() {
       setCurrentRecords(flaggedRecords);
       setCurrentRecordIndex(0);
 
-      if (response.followup) {
-        if (followupCount < 2) {
-          setFollowupCount((c) => c + 1);
-          setMicState('speaking');
-          setStatusMessage(response.followup);
-          await speak(response.followup, language, setTtsFallbackNote);
-          setMicState('followup');
-          pendingContextRef.current = 'followup';
-          setStatusMessage(lt.answerPrompt);
-          return;
-        } else {
-          for (const rec of flaggedRecords) {
-            saveRecordRow(rec, offlineMode ? 'Pending sync' : 'Incomplete');
-          }
-          setCurrentRecords([]);
-          setFollowupCount(0);
-          setMicState('idle');
-          setStatusMessage(lt.incompleteSaved);
-          return;
-        }
+      const missingField = firstMissingField(flaggedRecords[0]);
+      if (missingField) {
+        const question = response.followup || getFollowupQuestion(missingField, language);
+        setFollowupCount(1);
+        pendingFollowupFieldRef.current = missingField;
+        setMicState('speaking');
+        setStatusMessage(question);
+        await speak(question, language, setTtsFallbackNote);
+        // Auto-reopen mic and wait for the answer
+        pendingContextRef.current = 'followup';
+        setMicState('listening');
+        setStatusMessage(lt.answerPrompt);
+        await startRecordingRef.current();
+        return;
       }
 
       await promptRecordConfirmation(flaggedRecords, 0);
@@ -296,6 +347,7 @@ function App() {
   ]);
 
   const { startRecording, stopRecording, error: recError, permissionDenied } = useAudioRecorder(handleRecordingComplete);
+  startRecordingRef.current = startRecording;
 
   const { triggerUpload } = useUpload(
     (blob) => {
@@ -343,6 +395,7 @@ function App() {
       setMicState('idle');
       setStatusMessage('');
       setTtsFallbackNote('');
+      setSampleAnswerText('');
     }
   }, [micState, sampleMode, consentGiven, t, language, startRecording, stopRecording]);
 
@@ -373,23 +426,22 @@ function App() {
     }
   }, [language, handleSaveAction, handleCancelAction, stopRecording, currentRecords, currentRecordIndex]);
 
-  // ========== Sample selection handler ==========
-  const handleSampleSelect = useCallback(async (sample: Sample) => {
+  // ========== Sample selection handler (with relative dates & scripted follow-ups) ==========
+  const handleSampleSelect = useCallback(async (rawSample: Sample) => {
+    const now = new Date();
+    const sample = resolveSampleDates(rawSample, now);
     const sampleLang: Language =
       sample.extraction.language_mix === 'benglish' ? 'benglish' : 'hinglish';
     setLanguage(sampleLang);
     const lt = LABELS[sampleLang];
     setShowSampleMenu(false);
+    setSampleAnswerText('');
     setMicState('thinking');
     setStatusMessage(lt.processing);
 
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 300));
 
-    const records = sample.extraction.records.map((r) =>
-      ({ ...r, symptoms: r.symptoms || [], supplements: r.supplements || [],
-        uncertain_fields: r.uncertain_fields || [], readback_text: r.readback_text || '' } as ExtractionRecord)
-    );
-
+    const records = sample.extraction.records;
     if (records.length === 0) {
       setMicState('speaking');
       setStatusMessage(lt.noDataFound);
@@ -400,9 +452,36 @@ function App() {
       return;
     }
 
-    setCurrentRecords(records);
+    // Run scripted follow-ups for missing required fields (up to 2) BEFORE read-back
+    const updatedRecords = [...records];
+    let rec = updatedRecords[0];
+    let asked = 0;
+
+    while (asked < 2) {
+      const missingField = firstMissingField(rec);
+      if (!missingField) break;
+
+      const question = getFollowupQuestion(missingField, sampleLang);
+      setMicState('speaking');
+      setStatusMessage(question);
+      await speak(question, sampleLang, setTtsFallbackNote);
+
+      const scriptedAnswer = sample.followup_answers?.[missingField];
+      if (!scriptedAnswer) {
+        asked++;
+        break;
+      }
+
+      setSampleAnswerText(scriptedAnswer.label);
+      await new Promise((r) => setTimeout(r, 250));
+      rec = applySampleFollowupAnswer(rec, missingField, scriptedAnswer, now);
+      updatedRecords[0] = rec;
+      asked++;
+    }
+
+    setCurrentRecords(updatedRecords);
     setCurrentRecordIndex(0);
-    await promptRecordConfirmation(records, 0, sampleLang);
+    await promptRecordConfirmation(updatedRecords, 0, sampleLang);
   }, [promptRecordConfirmation]);
 
   // ========== Offline toggle handler ==========
@@ -447,9 +526,9 @@ function App() {
       setAccessCodeError('');
     } catch {
       setAccessCode('');
-      setAccessCodeError('Invalid access code. Please try again.');
+      setAccessCodeError(LABELS[language].invalidAccessCode);
     }
-  }, []);
+  }, [language]);
 
   // ========== Export handler ==========
   const handleExport = useCallback(async () => {
@@ -480,10 +559,10 @@ function App() {
       if (err instanceof Error && err.message === 'ACCESS_CODE_REQUIRED') {
         setNeedsAccessCode(true);
       } else {
-        setStatusMessage('Export failed.');
+        setStatusMessage(LABELS[language].exportFailed);
       }
     }
-  }, [rows]);
+  }, [rows, language]);
 
   // ========== Mic label ==========
   const micLabel = (): string => {
@@ -501,13 +580,13 @@ function App() {
     <div className="min-h-screen bg-gray-50 flex flex-col">
       {!secureContext && (
         <div className="bg-red-100 border-b border-red-300 text-red-800 text-center py-2 text-sm">
-          Mic ki permission dijiye — secure context (HTTPS or localhost) chahiye.
+          {t.secureContextWarning}
         </div>
       )}
 
       {permissionDenied && (
         <div className="bg-red-100 border-b border-red-300 text-red-800 text-center py-2 text-sm">
-          Mic ki permission dijiye / Mic er permission din.
+          {t.micPermissionWarning}
         </div>
       )}
 
@@ -531,7 +610,7 @@ function App() {
             <button
               onClick={triggerUpload}
               className="text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50"
-              title="Upload audio file"
+              title={t.upload}
             >
               {t.upload}
             </button>
@@ -540,7 +619,7 @@ function App() {
           <button
             onClick={() => { setEditingRecord(null); setShowManualModal(true); }}
             className="text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50"
-            title="Type entry manually"
+            title={t.type}
           >
             {t.type}
           </button>
@@ -578,11 +657,12 @@ function App() {
         data-testid="bottom-action-dock"
         className="fixed bottom-28 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4 flex flex-col items-center gap-2 pointer-events-none"
       >
-        {(statusMessage || ttsFallbackNote) && (
+        {(statusMessage || ttsFallbackNote || sampleAnswerText) && (
           <StatusMessage
             message={statusMessage}
             language={language}
             fallbackNote={ttsFallbackNote}
+            sampleAnswer={sampleAnswerText}
           />
         )}
 
@@ -605,6 +685,7 @@ function App() {
       {showSampleMenu && (
         <SampleReplayMenu
           samples={samples}
+          language={language}
           onSelect={handleSampleSelect}
           onClose={() => setShowSampleMenu(false)}
         />

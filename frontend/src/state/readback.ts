@@ -112,67 +112,122 @@ export function buildReadbackFromRecord(rec: ExtractionRecord, language: Languag
   return formatReadbackText(parts.join(', '), language);
 }
 
-const HINGLISH_TO_DEVANAGARI: Array<[RegExp, string]> = [
-  [/\btheek hai\??/gi, 'ठीक है?'],
-  [/\bmahina\b/gi, 'महीना'],
-  [/\bpregnant\b/gi, 'प्रेग्नेंट'],
-  [/\bweight\b/gi, 'वज़न'],
-  [/\bojon\b/gi, 'वज़न'],
-  [/\bkilo\b/gi, 'किलो'],
-  [/\bgoli\b/gi, 'गोली'],
-  [/\bagli visit\b/gi, 'अगली विज़िट'],
-  [/\bporer visit\b/gi, 'अगली विज़िट'],
-  [/\bsaat\b/gi, 'सात'],
-  [/\bpaanch\b/gi, 'पाँच'],
-  [/\baath\b/gi, 'आठ'],
-  [/\bnau\b/gi, 'नौ'],
-  [/\bteen\b/gi, 'तीन'],
-  [/\bkal\b/gi, 'कल'],
-  [/\bnormal\b/gi, 'नॉर्मल'],
-  [/\bhigh\b/gi, 'हाई'],
-  [/\blow\b/gi, 'लो'],
-  [/\bsyrup\b/gi, 'सिरप'],
-  [/\bdiya\b/gi, 'दिया'],
-  [/\bdi\b/gi, 'दी'],
-  [/\bmonths\b/gi, 'महीने'],
-  [/\bheight\b/gi, 'हाइट'],
-  [/\brefer\b/gi, 'रेफर'],
-  [/\bhaan\b/gi, 'हाँ'],
-  [/\bnahi\b/gi, 'नहीं'],
-  [/\bky[aā] badlana hai\??/gi, 'क्या बदलना है?'],
-];
+// ==================== Pure letter-by-letter phonetic transliteration ====================
+// Never translates or substitutes words (e.g. "ojon" is transliterated letter-by-letter
+// as ओजोन / ওজোন, NEVER translated to "wajan" / "weight").
+// English loanwords and words with unreliable Roman letters (w, q, x, z, v) stay in Roman.
 
-const BENGLISH_TO_BENGALI: Array<[RegExp, string]> = [
-  [/\bthik ache\??/gi, 'ঠিক আছে?'],
-  [/\btheek ache\??/gi, 'ঠিক আছে?'],
-  [/\btheek hai\??/gi, 'ঠিক আছে?'],
-  [/\bmash\b/gi, 'মাস'],
-  [/\bpregnant\b/gi, 'গর্ভবতী'],
-  [/\bojon\b/gi, 'ওজন'],
-  [/\bweight\b/gi, 'ওজন'],
-  [/\bkilo\b/gi, 'কিলো'],
-  [/\bjor ache\b/gi, 'জ্বর আছে'],
-  [/\bporer visit\b/gi, 'পরের ভিজিট'],
-  [/\bchoy\b/gi, 'ছয়'],
-  [/\bshat\b/gi, 'সাত'],
-  [/\bporshu\b/gi, 'পরশু'],
-  [/\bmonths\b/gi, 'মাস'],
-  [/\bjanina\b/gi, 'জানিনা'],
-  [/\bdi\b/gi, 'দি'],
-  [/\bhaan\b/gi, 'হ্যাঁ'],
-  [/\bna\b/gi, 'না'],
-  [/\bki bodlate hobe\??/gi, 'কী বদলাতে হবে?'],
-];
+const ENGLISH_WORDS = new Set([
+  'weight', 'pregnant', 'normal', 'high', 'low', 'visit', 'symptoms', 'fever',
+  'calcium', 'syrup', 'height', 'refer', 'take', 'home', 'ration', 'months',
+  'cancel', 'save', 'ifa', 'phc', 'bp', 'cm', 'sample', 'answer', 'record',
+  'register', 'offline', 'online', 'mode', 'error', 'network', 'queued',
+]);
+
+interface ScriptTable {
+  vowels: Record<string, string>;
+  matras: Record<string, string>;
+  consonants: Record<string, string>;
+  virama: string;
+}
+
+const DEVANAGARI: ScriptTable = {
+  vowels: {
+    aa: 'आ', a: 'अ', ee: 'ई', ii: 'ई', i: 'इ', oo: 'ऊ', uu: 'ऊ', u: 'उ',
+    e: 'ए', ai: 'ऐ', o: 'ओ', au: 'औ',
+  },
+  matras: {
+    aa: 'ा', a: '', ee: 'ी', ii: 'ी', i: 'ि', oo: 'ू', uu: 'ू', u: 'ु',
+    e: 'े', ai: 'ै', o: 'ो', au: 'ौ',
+  },
+  consonants: {
+    chh: 'छ', ch: 'च', kh: 'ख', gh: 'घ', jh: 'झ', th: 'थ', dh: 'ध',
+    ph: 'फ', bh: 'भ', sh: 'श',
+    k: 'क', g: 'ग', j: 'ज', t: 'त', d: 'द', n: 'न', p: 'प', b: 'ब',
+    m: 'म', y: 'य', r: 'र', l: 'ल', s: 'स', h: 'ह',
+  },
+  virama: '्',
+};
+
+const BENGALI: ScriptTable = {
+  vowels: {
+    aa: 'আ', a: 'অ', ee: 'ঈ', ii: 'ঈ', i: 'ই', oo: 'ঊ', uu: 'ঊ', u: 'উ',
+    e: 'এ', ai: 'ঐ', o: 'ও', au: 'ঔ',
+  },
+  matras: {
+    aa: 'া', a: '', ee: 'ী', ii: 'ী', i: 'ি', oo: 'ূ', uu: 'ূ', u: 'ু',
+    e: 'ে', ai: 'ৈ', o: 'ো', au: 'ৌ',
+  },
+  consonants: {
+    chh: 'ছ', ch: 'চ', kh: 'খ', gh: 'ঘ', jh: 'ঝ', th: 'থ', dh: 'ধ',
+    ph: 'ফ', bh: 'ভ', sh: 'শ',
+    k: 'ক', g: 'গ', j: 'জ', t: 'ত', d: 'দ', n: 'ন', p: 'প', b: 'ব',
+    m: 'ম', y: 'য', r: 'র', l: 'ল', s: 'স', h: 'হ',
+  },
+  virama: '্',
+};
+
+const DIGRAPH_VOWELS = ['aa', 'ee', 'ii', 'oo', 'uu', 'ai', 'au'];
+const SINGLE_VOWELS = ['a', 'e', 'i', 'o', 'u'];
+const DIGRAPH_CONSONANTS = ['chh', 'ch', 'kh', 'gh', 'jh', 'th', 'dh', 'ph', 'bh', 'sh'];
+
+function transliterateWord(word: string, table: ScriptTable): string {
+  const lower = word.toLowerCase();
+  if (!/^[a-z]+$/.test(lower)) return word;
+  if (ENGLISH_WORDS.has(lower)) return word;
+  // Letters without unambiguous 1-to-1 transliteration stay in Roman
+  if (/[cqvwxz]/.test(lower.replace(/chh|ch/g, ''))) return word;
+
+  let out = '';
+  let i = 0;
+  let prevWasConsonant = false;
+
+  while (i < lower.length) {
+    // Check 2-char vowel, then 1-char vowel
+    const v2 = DIGRAPH_VOWELS.find((v) => lower.startsWith(v, i));
+    const v1 = !v2 ? SINGLE_VOWELS.find((v) => lower[i] === v) : undefined;
+    const vMatch = v2 || v1;
+    if (vMatch) {
+      if (prevWasConsonant) {
+        out += table.matras[vMatch];
+      } else {
+        out += table.vowels[vMatch];
+      }
+      prevWasConsonant = false;
+      i += vMatch.length;
+      continue;
+    }
+
+    // Check 3/2-char consonant, then 1-char consonant
+    const cMulti = DIGRAPH_CONSONANTS.find((c) => lower.startsWith(c, i));
+    const cSingle = !cMulti && table.consonants[lower[i]] ? lower[i] : undefined;
+    const cMatch = cMulti || cSingle;
+    if (cMatch) {
+      if (prevWasConsonant) {
+        out += table.virama;
+      }
+      out += table.consonants[cMatch];
+      prevWasConsonant = true;
+      i += cMatch.length;
+      continue;
+    }
+
+    // Fallback: return original Roman word untouched if unmappable
+    return word;
+  }
+
+  return out;
+}
 
 /**
- * Convert Roman-script Hinglish/Benglish text into native script
- * (Devanagari for hi-IN, Bengali script for bn-IN) for clearer TTS pronunciation.
+ * Transliterate Roman-script words letter-by-letter into Devanagari (hinglish)
+ * or Bengali script (benglish) for TTS pronunciation.
+ * Never translates or substitutes words; unmappable/English words stay Roman.
  */
 export function toNativeScriptForTTS(romanText: string, language: Language): string {
-  const rules = language === 'benglish' ? BENGLISH_TO_BENGALI : HINGLISH_TO_DEVANAGARI;
-  let result = romanText;
-  for (const [pattern, replacement] of rules) {
-    result = result.replace(pattern, replacement);
-  }
-  return result;
+  const table = language === 'benglish' ? BENGALI : DEVANAGARI;
+  return romanText
+    .split(/(\s+|[.,;:!?()[\]-]+)/)
+    .map((token) => (/^[A-Za-z]+$/.test(token) ? transliterateWord(token, table) : token))
+    .join('');
 }

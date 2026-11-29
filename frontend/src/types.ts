@@ -22,6 +22,7 @@ export interface ExtractionRecord {
   supplements: Supplement[];
   referral: Referral;
   next_visit_date: string | null;
+  next_visit_offset_days?: number | null;
   uncertain_fields: string[];
   readback_text: string;
 }
@@ -50,6 +51,12 @@ export interface HealthStatus {
   access_code_required?: boolean;
 }
 
+export interface SampleFollowupAnswer {
+  value?: number | string | null;
+  offset_days?: number;
+  label: string;
+}
+
 export interface Sample {
   id: number;
   utterance: string;
@@ -57,6 +64,7 @@ export interface Sample {
     language_mix: string | null;
     records: ExtractionRecord[];
   };
+  followup_answers?: Record<string, SampleFollowupAnswer>;
   tests: string;
 }
 

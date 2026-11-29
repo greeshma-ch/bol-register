@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LABELS } from '../state/i18n';
 import { formatReadbackText, buildReadbackFromRecord, toNativeScriptForTTS } from '../state/readback';
+import { addDaysISO, resolveSampleDates } from '../state/followup';
 import { speak } from '../hooks/useTTS';
 import OnScreenButtons from '../components/OnScreenButtons';
 import App from '../App';
@@ -63,16 +64,56 @@ describe('Single closing question & TTS script', () => {
     expect(out2.match(/Thik ache\?/gi)?.length).toBe(1);
   });
 
-  it('converts Hinglish to Devanagari and Benglish to Bengali script for TTS', () => {
-    const hi = toNativeScriptForTTS('Sunita Devi, saat mahina pregnant, weight 52 kilo. Theek hai?', 'hinglish');
-    expect(hi).toContain('महीना');
-    expect(hi).toContain('किलो');
-    expect(hi).toContain('ठीक है?');
+  it('transliterates letter-by-letter and preserves "ojon" (never "wajan") in both modes', () => {
+    const hi = toNativeScriptForTTS('Raju, ojon shat kilo. Theek hai?', 'hinglish');
+    expect(hi).toContain('ओजोन');
+    expect(hi).not.toContain('वज़न');
+    expect(hi).not.toContain('वजन');
+    expect(hi).toContain('थीक है?');
 
     const bn = toNativeScriptForTTS('Raju, ojon shat kilo. Thik ache?', 'benglish');
-    expect(bn).toContain('ওজন');
-    expect(bn).toContain('কিলো');
-    expect(bn).toContain('ঠিক আছে?');
+    expect(bn).toContain('ওজোন');
+    expect(bn).not.toContain('वज़न');
+    expect(bn).toContain('থিক অচে?');
+  });
+
+  it('preserves "ojon" when speaking in both hi-IN and bn-IN with matching voices', async () => {
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: unknown = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [
+          { lang: 'hi-IN', name: 'Hindi' },
+          { lang: 'bn-IN', name: 'Bengali' },
+        ],
+        speak: (u: { text: string; lang: string; onend: (() => void) | null }) => {
+          spokenUtterances.push({ text: u.text, lang: u.lang });
+          u.onend?.();
+        },
+        cancel: vi.fn(),
+      },
+    });
+
+    await speak('ojon 7.5 kilo. Theek hai?', 'hinglish');
+    await speak('ojon 7.5 kilo. Thik ache?', 'benglish');
+
+    expect(spokenUtterances[0].lang).toBe('hi-IN');
+    expect(spokenUtterances[0].text).toContain('ओजोन');
+    expect(spokenUtterances[0].text).not.toContain('वज़न');
+
+    expect(spokenUtterances[1].lang).toBe('bn-IN');
+    expect(spokenUtterances[1].text).toContain('ওজোন');
   });
 
   it('falls back to Roman text with a visible note when no matching voice exists', async () => {
@@ -272,5 +313,148 @@ describe('Layout classes & non-overlapping bottom dock', () => {
       'Raju, 24 mash, ojon 7.5 kilo, symptoms: fever. Thik ache?'
     );
     expect(screen.getByRole('button', { name: 'Save korun' })).toBeInTheDocument();
+    // Mic caption must not repeat read-back text
+    expect(screen.getByRole('button', { name: 'Confirm korun' })).toBeInTheDocument();
+  });
+
+  it('replays Meena Kumari sample #2: asks weight then next visit date, merges scripted answers, then reads back', async () => {
+    const sample2 = {
+      id: 2,
+      utterance: 'Meena Kumari, paanch mahina pregnant, iron goli de di.',
+      tests: 'Two-question follow-up: weight then next visit',
+      extraction: {
+        language_mix: 'hinglish',
+        records: [
+          {
+            beneficiary_name: 'Meena Kumari',
+            category: 'pregnant_woman' as const,
+            pregnancy_month: 5,
+            age_months: null,
+            weight_kg: null,
+            height_cm: null,
+            bp_status: null,
+            symptoms: [],
+            supplements: [{ type: 'ifa' as const, quantity: null }],
+            referral: { referred: false, to: null },
+            next_visit_date: null,
+            uncertain_fields: [],
+            readback_text: '',
+          },
+        ],
+      },
+      followup_answers: {
+        weight_kg: { value: 64.0, label: '64 kilo' },
+        next_visit_date: { offset_days: 7, label: '7 din baad' },
+      },
+    };
+
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: unknown = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [],
+        speak: (u: { text: string; lang: string; onend: (() => void) | null }) => {
+          spokenUtterances.push({ text: u.text, lang: u.lang });
+          u.onend?.();
+        },
+        cancel: vi.fn(),
+      },
+    });
+
+    globalThis.fetch = vi.fn((url: RequestInfo | URL) => {
+      const u = url.toString();
+      if (u.endsWith('/api/health')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ status: 'ok', llm_configured: false, mode: 'sample', access_code_required: false }),
+        } as Response);
+      }
+      if (u.endsWith('/api/samples')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([sample2]),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+    }) as unknown as typeof fetch;
+
+    const expectedNextVisit = addDaysISO(new Date(), 7);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini key not set/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sample chunen' }));
+    fireEvent.click(await screen.findByText(/Meena Kumari/i));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Save karo' })).toBeInTheDocument();
+    });
+
+    // Spoken sequence: 1) Weight question, 2) Next visit question, 3) Final read-back
+    expect(spokenUtterances.map((s) => s.text)).toEqual([
+      'Weight kitna tha?',
+      'Next visit kab hai?',
+      `Meena Kumari, 5 mahina pregnant, weight 64 kilo, IFA, agli visit ${expectedNextVisit}. Theek hai?`,
+    ]);
+    expect(screen.getByTestId('readback-card')).toHaveTextContent(
+      `Meena Kumari, 5 mahina pregnant, weight 64 kilo, IFA, agli visit ${expectedNextVisit}. Theek hai?`
+    );
+  });
+
+  it('computes sample dates relative to today and uses Roman-script i18n labels in ManualEntryModal', async () => {
+    const base = new Date(2026, 10, 29); // 2026-11-29
+    const resolved = resolveSampleDates(
+      {
+        id: 4,
+        utterance: 'test',
+        tests: 'relative',
+        extraction: {
+          language_mix: 'benglish',
+          records: [
+            {
+              beneficiary_name: 'Rina Das',
+              category: 'pregnant_woman',
+              pregnancy_month: 6,
+              age_months: null,
+              weight_kg: 55,
+              height_cm: null,
+              bp_status: null,
+              symptoms: [],
+              supplements: [],
+              referral: { referred: false, to: null },
+              next_visit_date: null,
+              next_visit_offset_days: 2,
+              uncertain_fields: [],
+              readback_text: '',
+            },
+          ],
+        },
+      },
+      base
+    );
+    expect(resolved.extraction.records[0].next_visit_date).toBe('2026-12-01');
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini key not set/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Type' }));
+    expect(screen.getByText(LABELS.hinglish.manualModalTitle)).toBeInTheDocument();
   });
 });

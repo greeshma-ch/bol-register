@@ -1,22 +1,30 @@
-import { Sample } from '../types';
+import { Language, Sample } from '../types';
+import { LABELS } from '../state/i18n';
 
 interface Props {
   samples: Sample[];
+  language: Language;
   onSelect: (sample: Sample) => void;
   onClose: () => void;
 }
 
-export default function SampleReplayMenu({ samples, onSelect, onClose }: Props) {
+export default function SampleReplayMenu({ samples, language, onSelect, onClose }: Props) {
+  const t = LABELS[language];
+
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-2xl max-w-md w-full max-h-[70vh] overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 border-b">
-          <h2 className="font-bold text-gray-800">🔁 Replay Sample</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+          <h2 className="font-bold text-gray-800">{t.sampleReplayTitle}</h2>
+          <button
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-600 text-xl"
+            aria-label={t.cancel}
+          >
+            ✕
+          </button>
         </div>
-        <p className="px-4 py-2 text-xs text-amber-600">
-          Key not set. Pick a sample to see the flow.
-        </p>
+        <p className="px-4 py-2 text-xs text-amber-600">{t.sampleReplaySubtitle}</p>
         <div className="overflow-y-auto max-h-[50vh]">
           {samples.map((s) => (
             <button

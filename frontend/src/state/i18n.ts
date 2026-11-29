@@ -14,7 +14,7 @@ export interface LanguageLabels {
   type: string;
   excel: string;
   languageName: string;
-  // Mic labels
+  // Mic labels (never repeat read-back text)
   samplePick: string;
   mic: Record<MicState, string>;
   // Messages & table
@@ -38,6 +38,27 @@ export interface LanguageLabels {
   answerPrompt: string;
   closingQuestion: string;
   noVoiceNote: string;
+  // Sample replay & sample answer bubble
+  sampleReplayTitle: string;
+  sampleReplaySubtitle: string;
+  sampleAnswerPrefix: string;
+  // Manual entry modal (Roman script)
+  manualModalTitle: string;
+  fieldName: string;
+  fieldCategory: string;
+  fieldPregMonth: string;
+  fieldAgeMonths: string;
+  fieldWeight: string;
+  fieldNextVisit: string;
+  catPregnant: string;
+  catLactating: string;
+  catChild: string;
+  catAdolescent: string;
+  // Warnings & errors (Roman script)
+  secureContextWarning: string;
+  micPermissionWarning: string;
+  invalidAccessCode: string;
+  exportFailed: string;
 }
 
 export const LABELS: Record<Language, LanguageLabels> = {
@@ -61,7 +82,7 @@ export const LABELS: Record<Language, LanguageLabels> = {
       thinking: 'Soch raha...',
       speaking: 'Bol raha...',
       followup: 'Jawab dijiye',
-      confirm: 'Theek hai?',
+      confirm: 'Confirm karein',
       error: 'Error',
     },
     emptyTable: 'Koi entry nahi — mic dabakar boliye',
@@ -84,6 +105,24 @@ export const LABELS: Record<Language, LanguageLabels> = {
     answerPrompt: 'Jawab dijiye...',
     closingQuestion: 'Theek hai?',
     noVoiceNote: 'Hindi voice nahi mili — Roman text dikhaya ja raha hai.',
+    sampleReplayTitle: 'Replay Sample',
+    sampleReplaySubtitle: 'Key not set. Pick a sample to see the flow.',
+    sampleAnswerPrefix: 'Sample answer',
+    manualModalTitle: 'Register mein type karein',
+    fieldName: 'Name',
+    fieldCategory: 'Category',
+    fieldPregMonth: 'Pregnancy Month',
+    fieldAgeMonths: 'Age (months)',
+    fieldWeight: 'Weight (kg)',
+    fieldNextVisit: 'Next Visit Date',
+    catPregnant: 'Pregnant Woman',
+    catLactating: 'Lactating Mother',
+    catChild: 'Child < 6 Years',
+    catAdolescent: 'Adolescent Girl',
+    secureContextWarning: 'Mic ki permission dijiye — secure context (HTTPS ya localhost) chahiye.',
+    micPermissionWarning: 'Mic ki permission dijiye.',
+    invalidAccessCode: 'Galat access code. Dobara try karein.',
+    exportFailed: 'Export failed.',
   },
   benglish: {
     save: 'Save korun',
@@ -105,7 +144,7 @@ export const LABELS: Record<Language, LanguageLabels> = {
       thinking: 'Bhabchhi...',
       speaking: 'Bolchhi...',
       followup: 'Uttor din',
-      confirm: 'Thik ache?',
+      confirm: 'Confirm korun',
       error: 'Error',
     },
     emptyTable: 'Kono entry nei — mic tipe bolun',
@@ -128,5 +167,23 @@ export const LABELS: Record<Language, LanguageLabels> = {
     answerPrompt: 'Uttor din...',
     closingQuestion: 'Thik ache?',
     noVoiceNote: 'Bengali voice paowa jay ni — Roman text dekhano hochhe.',
+    sampleReplayTitle: 'Replay Sample',
+    sampleReplaySubtitle: 'Key not set. Flow dekhte ekta sample bachhun.',
+    sampleAnswerPrefix: 'Sample answer',
+    manualModalTitle: 'Register-e type korun',
+    fieldName: 'Name',
+    fieldCategory: 'Category',
+    fieldPregMonth: 'Pregnancy Month',
+    fieldAgeMonths: 'Age (months)',
+    fieldWeight: 'Ojon (kg)',
+    fieldNextVisit: 'Porer Visit Date',
+    catPregnant: 'Pregnant Woman',
+    catLactating: 'Lactating Mother',
+    catChild: 'Child < 6 Years',
+    catAdolescent: 'Adolescent Girl',
+    secureContextWarning: 'Mic er permission din — secure context (HTTPS ba localhost) lagbe.',
+    micPermissionWarning: 'Mic er permission din.',
+    invalidAccessCode: 'Bhul access code. Abar try korun.',
+    exportFailed: 'Export failed.',
   },
 };

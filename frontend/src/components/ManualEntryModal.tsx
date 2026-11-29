@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ExtractionRecord, Language } from '../types';
+import { LABELS } from '../state/i18n';
 
 interface Props {
   language: Language;
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export default function ManualEntryModal({ language, initialRecord, onSave, onCancel }: Props) {
+  const t = LABELS[language];
   const [name, setName] = useState(initialRecord?.beneficiary_name || '');
   const [category, setCategory] = useState<NonNullable<ExtractionRecord['category']>>(
     initialRecord?.category || 'pregnant_woman'
@@ -49,21 +51,19 @@ export default function ManualEntryModal({ language, initialRecord, onSave, onCa
         className="bg-white rounded-xl shadow-2xl max-w-md w-full p-5 space-y-3"
       >
         <div className="flex items-center justify-between">
-          <h2 className="font-bold text-gray-800">
-            {language === 'hinglish' ? '✍️ Register में टाइप करें' : '✍️ Register-এ টাইপ করুন'}
-          </h2>
+          <h2 className="font-bold text-gray-800">{t.manualModalTitle}</h2>
           <button
             type="button"
             onClick={onCancel}
             className="text-gray-400 hover:text-gray-600 text-lg"
-            aria-label="Close"
+            aria-label={t.cancel}
           >
             ✕
           </button>
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-gray-600 mb-1">Name</label>
+          <label className="block text-xs font-medium text-gray-600 mb-1">{t.fieldName}</label>
           <input
             type="text"
             value={name}
@@ -76,23 +76,23 @@ export default function ManualEntryModal({ language, initialRecord, onSave, onCa
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-gray-600 mb-1">Category</label>
+          <label className="block text-xs font-medium text-gray-600 mb-1">{t.fieldCategory}</label>
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value as NonNullable<ExtractionRecord['category']>)}
             className="w-full border rounded-lg px-3 py-2 text-sm"
           >
-            <option value="pregnant_woman">Pregnant Woman</option>
-            <option value="lactating_mother">Lactating Mother</option>
-            <option value="child_under_6">Child &lt; 6 Years</option>
-            <option value="adolescent_girl">Adolescent Girl</option>
+            <option value="pregnant_woman">{t.catPregnant}</option>
+            <option value="lactating_mother">{t.catLactating}</option>
+            <option value="child_under_6">{t.catChild}</option>
+            <option value="adolescent_girl">{t.catAdolescent}</option>
           </select>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">
-              {category === 'pregnant_woman' ? 'Pregnancy Month' : 'Age (months)'}
+              {category === 'pregnant_woman' ? t.fieldPregMonth : t.fieldAgeMonths}
             </label>
             <input
               type="number"
@@ -104,7 +104,7 @@ export default function ManualEntryModal({ language, initialRecord, onSave, onCa
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">Weight (kg)</label>
+            <label className="block text-xs font-medium text-gray-600 mb-1">{t.fieldWeight}</label>
             <input
               type="number"
               step="0.1"
@@ -118,7 +118,7 @@ export default function ManualEntryModal({ language, initialRecord, onSave, onCa
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-gray-600 mb-1">Next Visit Date</label>
+          <label className="block text-xs font-medium text-gray-600 mb-1">{t.fieldNextVisit}</label>
           <input
             type="date"
             value={nextVisit}
@@ -133,13 +133,13 @@ export default function ManualEntryModal({ language, initialRecord, onSave, onCa
             onClick={onCancel}
             className="px-4 py-2 text-sm rounded-lg border text-gray-600 hover:bg-gray-50"
           >
-            Cancel
+            {t.cancel}
           </button>
           <button
             type="submit"
             className="px-4 py-2 text-sm rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
           >
-            Save
+            {t.save}
           </button>
         </div>
       </form>

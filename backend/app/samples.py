@@ -19,7 +19,8 @@ SAMPLES = [
                 "symptoms": [],
                 "supplements": [{"type": "ifa", "quantity": 30}],
                 "referral": {"referred": False, "to": None},
-                "next_visit_date": "2026-12-10",
+                "next_visit_date": None,
+                "next_visit_offset_days": 13,
                 "uncertain_fields": [],
                 "readback_text": "Sunita Devi, saat mahina pregnant, weight 52 kilo, BP normal, IFA 30 goli, agli visit 10 December. Theek hai?"
             }]
@@ -47,7 +48,11 @@ SAMPLES = [
                 "readback_text": "Meena Kumari, paanch mahina pregnant, IFA di. Weight kitna tha?"
             }]
         },
-        "tests": "One-question follow-up: weight missing"
+        "followup_answers": {
+            "weight_kg": {"value": 64.0, "label": "64 kilo"},
+            "next_visit_date": {"offset_days": 7, "label": "7 din baad"}
+        },
+        "tests": "Two-question follow-up: weight then next visit"
     },
     {
         "id": 3,
@@ -88,7 +93,8 @@ SAMPLES = [
                 "symptoms": [],
                 "supplements": [{"type": "ifa", "quantity": 30}],
                 "referral": {"referred": False, "to": None},
-                "next_visit_date": "2026-11-29",
+                "next_visit_date": None,
+                "next_visit_offset_days": 2,
                 "uncertain_fields": [],
                 "readback_text": "Rina Das, choy mash pregnant, weight 55 kilo, IFA 30, porer visit 29 November. Theek ache?"
             }]
@@ -111,7 +117,8 @@ SAMPLES = [
                 "symptoms": [],
                 "supplements": [{"type": "calcium", "quantity": None}],
                 "referral": {"referred": False, "to": None},
-                "next_visit_date": "2026-11-28",
+                "next_visit_date": None,
+                "next_visit_offset_days": 1,
                 "uncertain_fields": [],
                 "readback_text": "Pooja, nau mahina pregnant, weight 58 kilo, calcium goli, agli visit kal. Theek hai?"
             }]
@@ -179,6 +186,9 @@ SAMPLES = [
                 "readback_text": "Kavita, aath mahina pregnant, weight 56 kilo. Theek hai?"
             }]
         },
+        "followup_answers": {
+            "next_visit_date": {"offset_days": 14, "label": "14 din baad"}
+        },
         "tests": "Self-correction"
     },
     {
@@ -201,6 +211,10 @@ SAMPLES = [
                 "uncertain_fields": ["weight_kg"],
                 "readback_text": "Anita, saat mahina pregnant, weight clear nahi hua. Weight kitna tha?"
             }]
+        },
+        "followup_answers": {
+            "weight_kg": {"value": 51.0, "label": "51 kilo"},
+            "next_visit_date": {"offset_days": 7, "label": "7 din baad"}
         },
         "tests": "Worker uncertainty; app must ask"
     },
@@ -233,6 +247,10 @@ SAMPLES = [
                 "uncertain_fields": [],
                 "readback_text": "Sabina Khatun, teen mahina pregnant, BP high, PHC refer. Theek hai?"
             }]
+        },
+        "followup_answers": {
+            "weight_kg": {"value": 48.0, "label": "48 kilo"},
+            "next_visit_date": {"offset_days": 7, "label": "7 din baad"}
         },
         "tests": "Records stated BP only; no diagnosis"
     },
@@ -279,6 +297,9 @@ SAMPLES = [
                 "uncertain_fields": ["weight_kg"],
                 "readback_text": "Mou, 24 months, ojon janina. Ojon koto chhilo?"
             }]
+        },
+        "followup_answers": {
+            "weight_kg": {"value": 10.5, "label": "10.5 kilo"}
         },
         "tests": "Benglish disfluency and I forgot"
     }
