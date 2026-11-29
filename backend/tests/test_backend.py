@@ -677,6 +677,44 @@ class TestMockedExtraction:
         assert resp.status_code == 502
         assert "NOT VALID JSON" not in resp.text
 
+    def test_extract_live_mocked_plausibility_flag(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        mock_resp = MagicMock()
+        mock_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Kavita",
+                "category": "pregnant_woman",
+                "pregnancy_month": 8,
+                "age_months": None,
+                "weight_kg": 1.0,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": "2026-12-20",
+                "uncertain_fields": [],
+                "readback_text": "Kavita, weight 1 kilo."
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("test.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "today": date.today().isoformat()},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "weight_kg" in data["plausibility_flags"]["0"]
+
 
 # ==================== Access code ====================
 

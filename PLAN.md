@@ -41,10 +41,12 @@
 - [x] Consent step
 - [x] Commit
 
-## Phase 4: Tier 2 & 3 (deferred per scope priority)
-- [ ] Noise/retry flows (Tier 2)
-- [ ] Plausibility confirmation UI (Tier 2 — backend logic implemented & tested)
-- [ ] Offline queue simulation (Tier 3)
+## Phase 4: Tier 2 & 3 ✅
+- [x] Noise/retry flows (Tier 2 — 2 retries then manual typing modal)
+- [x] Plausibility confirmation UI (Tier 2 — amber highlighting & confirm prompt)
+- [x] Self-correction & multi-beneficiary per-record confirmation (Tier 2)
+- [x] Offline queue simulation (`Pending sync` + sync on reconnect) (Tier 3)
+- [x] Frontend `X-Access-Code` prompt when `APP_ACCESS_CODE` is set (Tier 3)
 
 ## Phase 5: Security hardening ✅
 - [x] Full section 6 checklist pass

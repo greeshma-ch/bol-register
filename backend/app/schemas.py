@@ -136,6 +136,7 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     llm_configured: bool = False
     mode: str = "sample"
+    access_code_required: bool = False
 
 
 class MissingFieldInfo(BaseModel):
@@ -148,6 +149,7 @@ class ExtractAPIResponse(BaseModel):
     records: list[ExtractionRecord]
     missing: list[MissingFieldInfo] = Field(default_factory=list)
     followup: Optional[str] = None
+    plausibility_flags: dict[int, list[str]] = Field(default_factory=dict)
 
 
 # --- Helpers ---

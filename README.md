@@ -84,4 +84,4 @@ Runs backend tests (`pytest`), frontend tests (`vitest`), secret scan (`check_se
 ## Limitations
 
 - Live Gemini extraction, mobile microphone behaviour, Bengali TTS voice availability (`bn-IN`), and rural-accent accuracy have not been tested against a live API key or physical phone in this build.
-- Tier 2/3 enhancements (offline queue simulation, multi-beneficiary per-record follow-up loop, and frontend `X-Access-Code` prompt UI) are not included in this Tier 1-focused build; see `HANDOFF.md` for details.
+- The simulated offline mode is an in-memory session toggle (`Pending sync` rows sync when switched back to Online); there is no persistent IndexedDB/ServiceWorker background sync. See `HANDOFF.md` for details.

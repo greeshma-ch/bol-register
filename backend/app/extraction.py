@@ -10,7 +10,7 @@ from typing import Optional
 
 from .config import settings
 from .schemas import ExtractionRecord, ExtractionResponse, ExtractAPIResponse, MissingFieldInfo
-from .validation import first_missing, get_followup_question, check_growth_flag
+from .validation import first_missing, get_followup_question, check_growth_flag, check_plausibility
 
 logger = logging.getLogger(__name__)
 
@@ -156,8 +156,9 @@ def build_extract_response(
     extraction: ExtractionResponse,
     language: str = "hinglish",
 ) -> ExtractAPIResponse:
-    """Add missing-field info and growth flags to extraction."""
+    """Add missing-field info, plausibility flags, and growth flags to extraction."""
     missing_list: list[MissingFieldInfo] = []
+    plausibility_flags: dict[int, list[str]] = {}
     followup: Optional[str] = None
 
     for idx, rec in enumerate(extraction.records):
@@ -165,9 +166,13 @@ def build_extract_response(
         if rec.category == "child_under_6":
             flag = check_growth_flag(rec.age_months, rec.weight_kg)
             if flag:
-                # We add a "Review" tag via the uncertain_fields (the frontend shows it)
                 if "growth_review" not in rec.uncertain_fields:
                     rec.uncertain_fields.append("growth_review")
+
+        # Plausibility check (weight <2 or >150, pregnancy >10, age >72, past date)
+        p_flags = check_plausibility(rec)
+        if p_flags:
+            plausibility_flags[idx] = p_flags
 
         # Find first missing field
         field = first_missing(rec)
@@ -185,4 +190,5 @@ def build_extract_response(
         records=extraction.records,
         missing=missing_list,
         followup=followup,
+        plausibility_flags=plausibility_flags,
     )

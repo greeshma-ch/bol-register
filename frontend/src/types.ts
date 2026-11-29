@@ -36,6 +36,7 @@ export interface ExtractAPIResponse {
   records: ExtractionRecord[];
   missing: MissingFieldInfo[];
   followup: string | null;
+  plausibility_flags?: Record<string, string[]>;
 }
 
 export interface CommandResponse {
@@ -46,6 +47,7 @@ export interface HealthStatus {
   status: string;
   llm_configured: boolean;
   mode: 'live' | 'sample';
+  access_code_required?: boolean;
 }
 
 export interface Sample {
@@ -76,5 +78,6 @@ export interface RegisterRow {
   referral: string;
   nextVisit: string;
   status: string;
+  uncertainFields?: string[];
   isNew?: boolean;
 }

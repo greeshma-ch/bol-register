@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { recordToRow } from '../state/helpers';
+import { recordToRow, checkPlausibilityClient } from '../state/helpers';
 import { ExtractionRecord } from '../types';
 
 describe('recordToRow helper', () => {
@@ -98,5 +98,44 @@ describe('recordToRow helper', () => {
     expect(row.name).toBe('');
     expect(row.category).toBe('');
     expect(row.monthAge).toBe('');
+  });
+});
+
+describe('checkPlausibilityClient', () => {
+  const baseRec: ExtractionRecord = {
+    beneficiary_name: 'Test',
+    category: 'pregnant_woman',
+    pregnancy_month: 7,
+    age_months: null,
+    weight_kg: 52,
+    height_cm: null,
+    bp_status: null,
+    symptoms: [],
+    supplements: [],
+    referral: { referred: false, to: null },
+    next_visit_date: '2099-12-31',
+    uncertain_fields: [],
+    readback_text: '',
+  };
+
+  it('returns empty for plausible record', () => {
+    expect(checkPlausibilityClient(baseRec)).toEqual([]);
+  });
+
+  it('flags weight under 2 or over 150', () => {
+    expect(checkPlausibilityClient({ ...baseRec, weight_kg: 1.5 })).toContain('weight_kg');
+    expect(checkPlausibilityClient({ ...baseRec, weight_kg: 160 })).toContain('weight_kg');
+  });
+
+  it('flags pregnancy_month over 10', () => {
+    expect(checkPlausibilityClient({ ...baseRec, pregnancy_month: 11 })).toContain('pregnancy_month');
+  });
+
+  it('flags age_months over 72', () => {
+    expect(checkPlausibilityClient({ ...baseRec, category: 'child_under_6', age_months: 80 })).toContain('age_months');
+  });
+
+  it('flags past next_visit_date', () => {
+    expect(checkPlausibilityClient({ ...baseRec, next_visit_date: '2020-01-01' })).toContain('next_visit_date');
   });
 });

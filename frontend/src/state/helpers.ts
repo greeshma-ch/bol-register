@@ -43,8 +43,29 @@ export function recordToRow(
     referral,
     nextVisit: rec.next_visit_date || '',
     status,
+    uncertainFields: rec.uncertain_fields || [],
     isNew: true,
   };
+}
+
+export function checkPlausibilityClient(rec: ExtractionRecord): string[] {
+  const flags: string[] = [];
+  if (rec.weight_kg !== null && (rec.weight_kg < 2 || rec.weight_kg > 150)) {
+    flags.push('weight_kg');
+  }
+  if (rec.pregnancy_month !== null && rec.pregnancy_month > 10) {
+    flags.push('pregnancy_month');
+  }
+  if (rec.age_months !== null && rec.age_months > 72) {
+    flags.push('age_months');
+  }
+  if (rec.next_visit_date) {
+    const todayStr = new Date().toISOString().split('T')[0];
+    if (rec.next_visit_date < todayStr) {
+      flags.push('next_visit_date');
+    }
+  }
+  return flags;
 }
 
 export function formatCategoryLabel(cat: string | null): string {

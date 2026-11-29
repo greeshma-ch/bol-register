@@ -114,6 +114,7 @@ async def health():
         "status": "ok",
         "llm_configured": settings.llm_configured,
         "mode": "live" if settings.llm_configured else "sample",
+        "access_code_required": bool(settings.APP_ACCESS_CODE),
     }
 
 

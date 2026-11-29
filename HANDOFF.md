@@ -11,9 +11,13 @@
   - `POST /api/extract` & `POST /api/command`: Server-owned system prompt (`SYSTEM_PROMPT`) and JSON schema (`RESPONSE_SCHEMA`), Pydantic v2 validation/sanitisation/clamping (`schemas.py`), code-side required-field & follow-up templates (`validation.py`), sample growth-reference lookup (`backend/data/sample_growth_reference.json`), and `ffmpeg` 16 kHz mono WAV normalisation (`audio.py`).
   - `POST /api/export`: Server-side `.xlsx` generation via `openpyxl` with formula-injection escaping (`export.py`).
 
-### Tier 2 & Tier 3 (Scope Status)
-- **Implemented in backend (tested):** Plausibility checks (`check_plausibility`), number-word normalisation (`parse_number_word`, `parse_decimal_phrase`), relative date resolution (`resolve_relative_date`), multi-beneficiary extraction array support, and `APP_ACCESS_CODE` middleware (`hmac.compare_digest`).
-- **Deferred (not wired in frontend):** Tier 2 noisy/empty audio 2-retry loop & inline typing fallback, Tier 2 interactive plausibility confirmation modal, Tier 3 simulated offline queue, Tier 3 frontend `X-Access-Code` prompt, and Tier 3 eval/Results panel.
+### Tier 2 & Tier 3 (Implemented)
+- **Noisy / empty audio retry & manual typing fallback (Tier 2):** Empty extraction retries up to 2 times with `"Awaaz saaf nahi aayi, ek baar phir boliye"` / `"Awaaj porishkar shona gelo na, abar bolun"`, then opens `ManualEntryModal` to type directly into the table.
+- **Plausibility & uncertainty confirmation (Tier 2):** Server returns `plausibility_flags` alongside `checkPlausibilityClient`; uncertain/implausible cells are highlighted in amber in `RegisterTable` and require explicit confirmation before saving.
+- **Self-correction & multi-beneficiary confirmation (Tier 2):** `"Change"` / `"badlo"` prompts `"Kya badlana hai?"` / `"Ki bodlate hobe?"` and opens the edit modal; multi-beneficiary utterances step through each beneficiary one by one for individual confirmation.
+- **Simulated offline queue (Tier 3):** Top-bar `Online` / `Offline` toggle marks saved rows as `Pending sync` when offline and transitions them to `complete` / `sample` when switched back online.
+- **Optional `APP_ACCESS_CODE` prompt (Tier 3):** `/api/health` exposes `access_code_required: bool`; `AccessCodeModal` prompts for the code and attaches `X-Access-Code` to `/api/*` requests.
+- **Deferred (not built):** Offline ServiceWorker persistence and Results/eval panel.
 
 ---
 
@@ -49,8 +53,8 @@
 
 ## 3. What Was Tested & Audit Results
 
-- **Backend (`pytest backend/tests/ -v`):** **94 passed** — covers `/api/health`, security headers, required-field logic, Hinglish/Benglish follow-up templates, Hindi/Bengali number-word & decimal normalisation, plausibility rules, relative date resolution, Excel formula-injection escaping & `.xlsx` export, MIME & magic-byte rejection, rate limiter & daily cap, 2 MB upload limit, CORS allowed/denied preflight (`OPTIONS /api/extract`), `APP_ACCESS_CODE` enforcement, mocked live `google.genai.Client` extraction (success + malformed JSON -> 502), and 12 samples.
-- **Frontend (`npm test` / Vitest):** **20 passed** across 3 test files (`App.test.tsx`, `micStateMachine.test.ts`, `helpers.test.ts`).
+- **Backend (`pytest backend/tests/ -v`):** **95 passed** — covers `/api/health` (including `access_code_required`), security headers, required-field logic, Hinglish/Benglish follow-up templates, Hindi/Bengali number-word & decimal normalisation, plausibility rules, relative date resolution, Excel formula-injection escaping & `.xlsx` export, MIME & magic-byte rejection, rate limiter & daily cap, 2 MB upload limit, CORS allowed/denied preflight (`OPTIONS /api/extract`), `APP_ACCESS_CODE` enforcement, mocked live `google.genai.Client` extraction (success, plausibility flags, and malformed JSON -> 502), and 12 samples.
+- **Frontend (`npm test` / Vitest):** **25 passed** across 3 test files (`App.test.tsx`, `micStateMachine.test.ts`, `helpers.test.ts`).
 - **Container & End-to-End (`scripts/verify.ps1`):** Built Docker image with no `.env`, started `docker compose up -d`, verified `/api/health` returns `llm_configured: false`, verified `/` contains `<div id="root">`, and scanned `/app/static/` for secret patterns.
 - **Dependency Audits:**
   - `npm audit --omit=dev`: **0 vulnerabilities** (`found 0 vulnerabilities`).
