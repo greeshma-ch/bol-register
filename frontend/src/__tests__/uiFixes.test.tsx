@@ -458,3 +458,72 @@ describe('Layout classes & non-overlapping bottom dock', () => {
     expect(screen.getByText(LABELS.hinglish.manualModalTitle)).toBeInTheDocument();
   });
 });
+
+describe('TTS priority (server -> clip -> browser)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('prefers server POST /api/tts when ttsConfigured is true', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        blob: () => Promise.resolve(new Blob(['mp3'], { type: 'audio/mpeg' })),
+      } as Response)
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-tts');
+    URL.revokeObjectURL = vi.fn();
+
+    (globalThis as unknown as { Audio: unknown }).Audio = class {
+      src: string;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        this.src = url;
+      }
+      play() {
+        setTimeout(() => this.onended?.(), 0);
+        return Promise.resolve();
+      }
+      pause() {}
+    };
+
+    const res = await speak('Weight kitna tha?', 'hinglish', undefined, {
+      ttsConfigured: true,
+      sampleMode: false,
+    });
+    expect(res.source).toBe('server');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/tts',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('uses pre-generated clip in sample mode when ttsConfigured is false', async () => {
+    const playedUrls: string[] = [];
+    (globalThis as unknown as { Audio: unknown }).Audio = class {
+      src: string;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        this.src = url;
+        playedUrls.push(url);
+      }
+      play() {
+        setTimeout(() => this.onended?.(), 0);
+        return Promise.resolve();
+      }
+      pause() {}
+    };
+
+    const res = await speak('Weight kitna tha?', 'hinglish', undefined, {
+      ttsConfigured: false,
+      sampleMode: true,
+      clipManifest: { 'hinglish:Weight kitna tha?': '/audio/hinglish_abc.mp3' },
+    });
+    expect(res.source).toBe('clip');
+    expect(playedUrls).toEqual(['/audio/hinglish_abc.mp3']);
+  });
+});

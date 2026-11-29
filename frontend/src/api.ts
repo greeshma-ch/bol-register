@@ -78,3 +78,14 @@ export async function postExport(rows: Record<string, unknown>[]) {
   if (!res.ok) throw new Error('Export failed');
   return res.blob();
 }
+
+export async function postTTS(text: string, language: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/tts`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ text: text.slice(0, 300), language }),
+  });
+  if (res.status === 403) throw new Error('ACCESS_CODE_REQUIRED');
+  if (!res.ok) throw new Error(`TTS failed: HTTP ${res.status}`);
+  return res.blob();
+}

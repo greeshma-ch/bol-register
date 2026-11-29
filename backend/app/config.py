@@ -11,6 +11,8 @@ class Settings:
 
     GEMINI_API_KEY: SecretStr = SecretStr(os.getenv("GEMINI_API_KEY", ""))
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+    GNANI_API_KEY: SecretStr = SecretStr(os.getenv("GNANI_API_KEY", ""))
+    GNANI_TTS_URL: str = os.getenv("GNANI_TTS_URL", "https://tts.gnani.ai/api/v1/synthesize")
     ALLOWED_ORIGINS: str = os.getenv("ALLOWED_ORIGINS", "")
     RATE_LIMIT_PER_MIN: int = int(os.getenv("RATE_LIMIT_PER_MIN", "12"))
     DAILY_REQUEST_CAP: int = int(os.getenv("DAILY_REQUEST_CAP", "300"))
@@ -20,6 +22,11 @@ class Settings:
     @property
     def llm_configured(self) -> bool:
         key = self.GEMINI_API_KEY.get_secret_value()
+        return bool(key and len(key) > 0)
+
+    @property
+    def tts_configured(self) -> bool:
+        key = self.GNANI_API_KEY.get_secret_value()
         return bool(key and len(key) > 0)
 
 

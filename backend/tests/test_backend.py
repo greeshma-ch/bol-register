@@ -746,3 +746,81 @@ class TestExportEndpoint:
     def test_export_empty_rows(self, client):
         resp = client.post("/api/export", json={"rows": []})
         assert resp.status_code == 200
+
+
+# ==================== Optional Gnani TTS ====================
+
+class TestTTS:
+    def test_health_includes_tts_configured_false(self, client):
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        assert resp.json()["tts_configured"] is False
+
+    def test_tts_returns_503_without_key(self, client):
+        resp = client.post("/api/tts", json={"text": "Namaste", "language": "hinglish"})
+        assert resp.status_code == 503
+
+    def test_tts_rejects_text_over_300_chars(self, client):
+        resp = client.post("/api/tts", json={"text": "a" * 301, "language": "hinglish"})
+        assert resp.status_code == 422
+
+    def test_tts_rejects_invalid_language(self, client):
+        resp = client.post("/api/tts", json={"text": "Hello", "language": "french"})
+        assert resp.status_code == 422
+
+    def test_tts_enforces_access_code(self, client, monkeypatch):
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "APP_ACCESS_CODE", "code-999")
+        resp = client.post("/api/tts", json={"text": "Hello", "language": "hinglish"})
+        assert resp.status_code == 403
+
+    def test_tts_mocked_success_and_memory_cache(self, client, monkeypatch, caplog):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+
+        mock_http_resp = MagicMock()
+        mock_http_resp.content = b"ID3-fake-mp3-bytes"
+        mock_http_resp.headers = {"content-type": "audio/mpeg"}
+        mock_http_resp.raise_for_status = MagicMock()
+
+        mock_post = AsyncMock(return_value=mock_http_resp)
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            with caplog.at_level("INFO"):
+                r1 = client.post("/api/tts", json={"text": "Sunita Devi, 52 kilo", "language": "hinglish"})
+                r2 = client.post("/api/tts", json={"text": "Sunita Devi, 52 kilo", "language": "hinglish"})
+
+        assert r1.status_code == 200
+        assert r1.content == b"ID3-fake-mp3-bytes"
+        assert r1.headers.get("content-type", "").startswith("audio/mpeg")
+        assert r2.status_code == 200
+        assert r2.content == b"ID3-fake-mp3-bytes"
+        # In-memory cache hit: upstream called only once
+        assert mock_post.call_count == 1
+        # Never log text or API key
+        assert "Sunita Devi" not in caplog.text
+        assert "fake-gnani-secret" not in caplog.text
+
+    def test_tts_mocked_upstream_error_no_body_leak(self, client, monkeypatch):
+        import httpx
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+
+        err_resp = httpx.Response(500, text="SECRET_UPSTREAM_BODY")
+        mock_post = AsyncMock(
+            side_effect=httpx.HTTPStatusError("err", request=MagicMock(), response=err_resp)
+        )
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            resp = client.post("/api/tts", json={"text": "Test", "language": "benglish"})
+
+        assert resp.status_code == 502
+        assert "SECRET_UPSTREAM_BODY" not in resp.text

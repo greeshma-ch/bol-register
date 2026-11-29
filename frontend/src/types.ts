@@ -47,6 +47,7 @@ export interface CommandResponse {
 export interface HealthStatus {
   status: string;
   llm_configured: boolean;
+  tts_configured?: boolean;
   mode: 'live' | 'sample';
   access_code_required?: boolean;
 }

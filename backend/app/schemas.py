@@ -135,8 +135,21 @@ class CommandResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str = "ok"
     llm_configured: bool = False
+    tts_configured: bool = False
     mode: str = "sample"
     access_code_required: bool = False
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=300)
+    language: str = Field(..., pattern=r"^(hinglish|benglish)$")
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def sanitize_tts_text(cls, v):
+        if isinstance(v, str):
+            v = _CONTROL_CHAR_RE.sub("", v).strip()
+        return v
 
 
 class MissingFieldInfo(BaseModel):

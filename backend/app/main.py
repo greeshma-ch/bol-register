@@ -15,11 +15,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
+from .schemas import TTSRequest
 from .security import SecurityMiddleware
 from .extraction import build_extract_response, call_model_extract
 from .commands import interpret_command
 from .export import export_xlsx
 from .samples import get_samples
+from .tts import synthesize_speech
 from .audio import (
     MAX_AUDIO_SECONDS,
     MAX_UPLOAD_BYTES,
@@ -113,6 +115,7 @@ async def health():
     return {
         "status": "ok",
         "llm_configured": settings.llm_configured,
+        "tts_configured": settings.tts_configured,
         "mode": "live" if settings.llm_configured else "sample",
         "access_code_required": bool(settings.APP_ACCESS_CODE),
     }
@@ -268,6 +271,27 @@ async def command(
         return JSONResponse(
             status_code=502,
             content={"detail": "Command interpretation failed.", "request_id": request_id},
+        )
+
+
+# --------------- TTS endpoint ---------------
+@app.post("/api/tts")
+async def tts(body: TTSRequest):
+    request_id = str(uuid.uuid4())[:8]
+
+    if not settings.tts_configured:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "TTS not configured.", "request_id": request_id},
+        )
+
+    try:
+        audio_bytes, media_type = await synthesize_speech(body.text, body.language)
+        return Response(content=audio_bytes, media_type=media_type)
+    except Exception:
+        return JSONResponse(
+            status_code=502,
+            content={"detail": "TTS synthesis failed.", "request_id": request_id},
         )
 
 

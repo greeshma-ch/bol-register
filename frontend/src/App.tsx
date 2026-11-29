@@ -50,9 +50,11 @@ function App() {
   const [editingRecord, setEditingRecord] = useState<ExtractionRecord | null>(null);
   const [needsAccessCode, setNeedsAccessCode] = useState(false);
   const [accessCodeError, setAccessCodeError] = useState('');
+  const [clipManifest, setClipManifest] = useState<Record<string, string>>({});
 
   const pendingContextRef = useRef<'extract' | 'consent' | 'confirm' | 'correct' | 'followup'>('extract');
   const pendingFollowupFieldRef = useRef<string>('');
+  const stopRecordingRef = useRef<() => void>(() => {});
   const t = LABELS[language];
 
   const loadInitialData = useCallback(async () => {
@@ -68,6 +70,15 @@ function App() {
       if (err instanceof Error && err.message === 'ACCESS_CODE_REQUIRED') {
         setNeedsAccessCode(true);
       }
+    }
+    try {
+      const mRes = await fetch('/audio/manifest.json');
+      if (mRes.ok) {
+        const m = await mRes.json();
+        if (m && typeof m === 'object') setClipManifest(m);
+      }
+    } catch {
+      // Optional pre-generated clips
     }
   }, []);
 
@@ -87,6 +98,19 @@ function App() {
   }, [rows]);
 
   const sampleMode = !health?.llm_configured;
+
+  const speakText = useCallback(
+    async (text: string, lang: Language) => {
+      // Keep mic closed while audio plays
+      stopRecordingRef.current();
+      return speak(text, lang, setTtsFallbackNote, {
+        ttsConfigured: Boolean(health?.tts_configured),
+        sampleMode,
+        clipManifest,
+      });
+    },
+    [health?.tts_configured, sampleMode, clipManifest]
+  );
 
   // ========== Prompt confirmation for current record ==========
   const promptRecordConfirmation = useCallback(async (
@@ -117,11 +141,11 @@ function App() {
     setSampleAnswerText('');
     setMicState('speaking');
     setStatusMessage(displayMessage);
-    await speak(formattedReadback, lang, setTtsFallbackNote);
+    await speakText(formattedReadback, lang);
 
     setMicState('confirm');
     pendingContextRef.current = 'confirm';
-  }, [language]);
+  }, [language, speakText]);
 
   // ========== Save / Advance / Cancel helpers ==========
   const saveRecordRow = useCallback((rec: ExtractionRecord, forcedStatus?: string) => {
@@ -221,7 +245,7 @@ function App() {
           await handleSaveAction();
         } else if (result.intent === 'change') {
           setStatusMessage(lt.askChange);
-          await speak(lt.askChange, language, setTtsFallbackNote);
+          await speakText(lt.askChange, language);
           setEditingRecord(currentRecords[currentRecordIndex] || null);
           setShowManualModal(true);
           setMicState('idle');
@@ -262,7 +286,7 @@ function App() {
           pendingFollowupFieldRef.current = nextMissing;
           setMicState('speaking');
           setStatusMessage(question);
-          await speak(question, language, setTtsFallbackNote);
+          await speakText(question, language);
           pendingContextRef.current = 'followup';
           setMicState('listening');
           setStatusMessage(lt.answerPrompt);
@@ -289,7 +313,7 @@ function App() {
           setEmptyRetryCount(nextRetry);
           setMicState('speaking');
           setStatusMessage(lt.retryAudio);
-          await speak(lt.retryAudio, language, setTtsFallbackNote);
+          await speakText(lt.retryAudio, language);
           setMicState('idle');
         } else {
           setEmptyRetryCount(0);
@@ -321,7 +345,7 @@ function App() {
         pendingFollowupFieldRef.current = missingField;
         setMicState('speaking');
         setStatusMessage(question);
-        await speak(question, language, setTtsFallbackNote);
+        await speakText(question, language);
         // Auto-reopen mic and wait for the answer
         pendingContextRef.current = 'followup';
         setMicState('listening');
@@ -348,6 +372,7 @@ function App() {
 
   const { startRecording, stopRecording, error: recError, permissionDenied } = useAudioRecorder(handleRecordingComplete);
   startRecordingRef.current = startRecording;
+  stopRecordingRef.current = stopRecording;
 
   const { triggerUpload } = useUpload(
     (blob) => {
@@ -369,7 +394,7 @@ function App() {
       if (!consentGiven) {
         setMicState('consent');
         setStatusMessage(t.consentPrompt);
-        speak(t.consentPrompt, language, setTtsFallbackNote).then(() => {
+        speakText(t.consentPrompt, language).then(() => {
           pendingContextRef.current = 'consent';
           startRecording();
           setMicState('listening');
@@ -417,7 +442,7 @@ function App() {
       await handleSaveAction();
     } else if (action === 'change') {
       setStatusMessage(lt.askChange);
-      await speak(lt.askChange, language, setTtsFallbackNote);
+      await speakText(lt.askChange, language);
       setEditingRecord(currentRecords[currentRecordIndex] || null);
       setShowManualModal(true);
       setMicState('idle');
@@ -445,7 +470,7 @@ function App() {
     if (records.length === 0) {
       setMicState('speaking');
       setStatusMessage(lt.noDataFound);
-      await speak(lt.noDataFound, sampleLang, setTtsFallbackNote);
+      await speakText(lt.noDataFound, sampleLang);
       setMicState('idle');
       setStatusMessage('');
       setTtsFallbackNote('');
@@ -464,7 +489,7 @@ function App() {
       const question = getFollowupQuestion(missingField, sampleLang);
       setMicState('speaking');
       setStatusMessage(question);
-      await speak(question, sampleLang, setTtsFallbackNote);
+      await speakText(question, sampleLang);
 
       const scriptedAnswer = sample.followup_answers?.[missingField];
       if (!scriptedAnswer) {
