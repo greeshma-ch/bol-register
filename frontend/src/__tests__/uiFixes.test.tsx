@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LABELS } from '../state/i18n';
-import { formatReadbackText, toNativeScriptForTTS } from '../state/readback';
+import { formatReadbackText, buildReadbackFromRecord, toNativeScriptForTTS } from '../state/readback';
 import { speak } from '../hooks/useTTS';
 import OnScreenButtons from '../components/OnScreenButtons';
 import App from '../App';
@@ -151,5 +151,126 @@ describe('Layout classes & non-overlapping bottom dock', () => {
     expect(langBtn).toHaveTextContent('Hinglish');
     fireEvent.click(langBtn);
     expect(screen.getByRole('button', { name: /Switch to Hinglish/i })).toHaveTextContent('Benglish');
+  });
+
+  it('builds read-back from fields ignoring readback_text and ends with Thik ache? for Benglish', () => {
+    const rec = {
+      beneficiary_name: 'Raju',
+      category: 'child_under_6' as const,
+      pregnancy_month: null,
+      age_months: 24,
+      weight_kg: 7.5,
+      height_cm: null,
+      bp_status: null,
+      symptoms: ['fever'],
+      supplements: [],
+      referral: { referred: false, to: null },
+      next_visit_date: null,
+      uncertain_fields: [],
+      readback_text: 'IGNORED MODEL TEXT Theek hai?',
+    };
+    const bn = buildReadbackFromRecord(rec, 'benglish');
+    expect(bn).toBe('Raju, 24 mash, ojon 7.5 kilo, symptoms: fever. Thik ache?');
+    expect(bn).not.toContain('Theek hai?');
+    expect(bn).not.toContain('IGNORED');
+
+    const hi = buildReadbackFromRecord(rec, 'hinglish');
+    expect(hi).toBe('Raju, 24 mahine, weight 7.5 kilo, symptoms: fever. Theek hai?');
+  });
+
+  it('replays Benglish sample #3, switches to Benglish, and speaks final string ending with Thik ache?', async () => {
+    const sample3 = {
+      id: 3,
+      utterance: 'Raju, dui bochhor, ojon shat point paanch kilo, jor ache.',
+      tests: 'Benglish, decimal point, year-to-month conversion',
+      extraction: {
+        language_mix: 'benglish',
+        records: [
+          {
+            beneficiary_name: 'Raju',
+            category: 'child_under_6',
+            pregnancy_month: null,
+            age_months: 24,
+            weight_kg: 7.5,
+            height_cm: null,
+            bp_status: null,
+            symptoms: ['fever'],
+            supplements: [],
+            referral: { referred: false, to: null },
+            next_visit_date: null,
+            uncertain_fields: [],
+            readback_text: 'Stale sample text. Theek hai?',
+          },
+        ],
+      },
+    };
+
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: unknown = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [],
+        speak: (u: { text: string; lang: string; onend: (() => void) | null }) => {
+          spokenUtterances.push({ text: u.text, lang: u.lang });
+          u.onend?.();
+        },
+        cancel: vi.fn(),
+      },
+    });
+
+    globalThis.fetch = vi.fn((url: RequestInfo | URL) => {
+      const u = url.toString();
+      if (u.endsWith('/api/health')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ status: 'ok', llm_configured: false, mode: 'sample', access_code_required: false }),
+        } as Response);
+      }
+      if (u.endsWith('/api/samples')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([sample3]),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+    }) as unknown as typeof fetch;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini key not set/i)).toBeInTheDocument();
+    });
+
+    // Open sample menu and pick sample #3
+    fireEvent.click(screen.getByRole('button', { name: 'Sample chunen' }));
+    const sampleBtn = await screen.findByText(/Raju, dui bochhor/i);
+    fireEvent.click(sampleBtn);
+
+    await waitFor(() => {
+      expect(spokenUtterances.length).toBeGreaterThan(0);
+    });
+
+    const finalSpoken = spokenUtterances[spokenUtterances.length - 1];
+    expect(finalSpoken.lang).toBe('bn-IN');
+    expect(finalSpoken.text).toBe('Raju, 24 mash, ojon 7.5 kilo, symptoms: fever. Thik ache?');
+    expect(finalSpoken.text).not.toContain('Theek hai?');
+
+    // Confirm card and Benglish button labels rendered
+    expect(screen.getByTestId('readback-card')).toHaveTextContent(
+      'Raju, 24 mash, ojon 7.5 kilo, symptoms: fever. Thik ache?'
+    );
+    expect(screen.getByRole('button', { name: 'Save korun' })).toBeInTheDocument();
   });
 });

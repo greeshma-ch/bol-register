@@ -8,7 +8,7 @@ import {
 } from './api';
 import { recordToRow, checkPlausibilityClient } from './state/helpers';
 import { LABELS } from './state/i18n';
-import { formatReadbackText } from './state/readback';
+import { buildReadbackFromRecord } from './state/readback';
 import { speak, cancelSpeech } from './hooks/useTTS';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useUpload } from './hooks/useUpload';
@@ -80,7 +80,12 @@ function App() {
   const sampleMode = !health?.llm_configured;
 
   // ========== Prompt confirmation for current record ==========
-  const promptRecordConfirmation = useCallback(async (records: ExtractionRecord[], idx: number) => {
+  const promptRecordConfirmation = useCallback(async (
+    records: ExtractionRecord[],
+    idx: number,
+    langOverride?: Language
+  ) => {
+    const lang = langOverride ?? language;
     const rec = records[idx];
     if (!rec) {
       setCurrentRecords([]);
@@ -93,8 +98,8 @@ function App() {
     const allUncertain = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags]));
     const hasUncertain = allUncertain.length > 0;
 
-    const baseReadback = rec.readback_text || (rec.beneficiary_name ? `${rec.beneficiary_name}` : '');
-    const formattedReadback = formatReadbackText(baseReadback, language);
+    // Build read-back deterministically in code from extracted fields, ignoring rec.readback_text
+    const formattedReadback = buildReadbackFromRecord(rec, lang);
     const prefix = records.length > 1 ? `(${idx + 1}/${records.length}) ` : '';
     const displayMessage = hasUncertain
       ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
@@ -102,7 +107,7 @@ function App() {
 
     setMicState('speaking');
     setStatusMessage(displayMessage);
-    await speak(formattedReadback, language, setTtsFallbackNote);
+    await speak(formattedReadback, lang, setTtsFallbackNote);
 
     setMicState('confirm');
     pendingContextRef.current = 'confirm';
@@ -370,7 +375,10 @@ function App() {
 
   // ========== Sample selection handler ==========
   const handleSampleSelect = useCallback(async (sample: Sample) => {
-    const lt = LABELS[language];
+    const sampleLang: Language =
+      sample.extraction.language_mix === 'benglish' ? 'benglish' : 'hinglish';
+    setLanguage(sampleLang);
+    const lt = LABELS[sampleLang];
     setShowSampleMenu(false);
     setMicState('thinking');
     setStatusMessage(lt.processing);
@@ -385,7 +393,7 @@ function App() {
     if (records.length === 0) {
       setMicState('speaking');
       setStatusMessage(lt.noDataFound);
-      await speak(lt.noDataFound, language, setTtsFallbackNote);
+      await speak(lt.noDataFound, sampleLang, setTtsFallbackNote);
       setMicState('idle');
       setStatusMessage('');
       setTtsFallbackNote('');
@@ -394,8 +402,8 @@ function App() {
 
     setCurrentRecords(records);
     setCurrentRecordIndex(0);
-    await promptRecordConfirmation(records, 0);
-  }, [language, promptRecordConfirmation]);
+    await promptRecordConfirmation(records, 0, sampleLang);
+  }, [promptRecordConfirmation]);
 
   // ========== Offline toggle handler ==========
   const handleToggleOffline = useCallback(() => {
