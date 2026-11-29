@@ -114,33 +114,42 @@ async def call_model_extract(
     today_str: str,
     language: str = "hinglish",
 ) -> ExtractionResponse:
-    """Call the Gemini model for extraction. Raises on failure."""
+    """Call the Gemini model for extraction with 25s timeout and at most 1 retry."""
     from google import genai
     from google.genai import types
 
     request_id = str(uuid.uuid4())[:8]
 
+    def _invoke() -> str:
+        client = genai.Client(api_key=settings.GEMINI_API_KEY.get_secret_value())
+        resp = client.models.generate_content(
+            model=settings.GEMINI_MODEL,
+            contents=[
+                types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+                f"TODAY: {today_str}\nExtract the register records.",
+            ],
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                response_mime_type="application/json",
+                response_schema=RESPONSE_SCHEMA,
+                temperature=0,
+            ),
+        )
+        return resp.text
+
+    last_exc: Optional[Exception] = None
     async with _model_semaphore:
-        try:
-            client = genai.Client(api_key=settings.GEMINI_API_KEY.get_secret_value())
-            resp = client.models.generate_content(
-                model=settings.GEMINI_MODEL,
-                contents=[
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                    f"TODAY: {today_str}\nExtract the register records.",
-                ],
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=RESPONSE_SCHEMA,
-                    temperature=0,
-                ),
-            )
-            raw = json.loads(resp.text)
-            return ExtractionResponse.model_validate(raw)
-        except Exception:
-            logger.warning("Model call failed [%s]", request_id)
-            raise
+        for attempt in range(2):  # initial attempt + at most 1 retry
+            try:
+                text = await asyncio.wait_for(asyncio.to_thread(_invoke), timeout=25.0)
+                raw = json.loads(text)
+                return ExtractionResponse.model_validate(raw)
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Model call attempt %d failed [%s]", attempt + 1, request_id)
+                if attempt == 0:
+                    await asyncio.sleep(0.2)
+        raise last_exc  # type: ignore[misc]
 
 
 def build_extract_response(

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import uuid
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -14,8 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
-from .schemas import ExtractionRecord, ExtractionResponse, ExtractAPIResponse, MissingFieldInfo
-from .security import SecurityMiddleware, rate_limiter
+from .security import SecurityMiddleware
 from .extraction import build_extract_response, call_model_extract
 from .commands import interpret_command
 from .export import export_xlsx
@@ -23,10 +23,11 @@ from .samples import get_samples
 from .audio import (
     MAX_AUDIO_SECONDS,
     MAX_UPLOAD_BYTES,
+    get_audio_duration_seconds,
+    normalise_audio,
     validate_mime_type,
     verify_magic_bytes,
 )
-from .validation import first_missing, get_followup_question
 
 # Logging config: request id, route, status, latency only. Never log bodies or audio.
 logging.basicConfig(
@@ -38,30 +39,33 @@ logger = logging.getLogger(__name__)
 # Determine static dir
 STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
 
-# Create app — disable docs unless ENABLE_DOCS=1
-app_kwargs: dict = {
-    "title": "Bol Register API",
-    "version": "0.1.0",
-}
-if not settings.ENABLE_DOCS:
-    app_kwargs.update(docs_url=None, redoc_url=None, openapi_url=None)
+def _add_cors_if_configured(target_app: FastAPI) -> None:
+    if settings.ALLOWED_ORIGINS:
+        origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
+        if origins:
+            target_app.add_middleware(
+                CORSMiddleware,
+                allow_origins=origins,
+                allow_credentials=False,
+                allow_methods=["GET", "POST", "OPTIONS"],
+                allow_headers=["Content-Type", "X-Access-Code"],
+            )
 
-app = FastAPI(**app_kwargs)
 
-# Add security middleware (rate limiting, access code)
-app.add_middleware(SecurityMiddleware)
+def create_app() -> FastAPI:
+    kwargs: dict = {
+        "title": "Bol Register API",
+        "version": "0.1.0",
+    }
+    if not settings.ENABLE_DOCS:
+        kwargs.update(docs_url=None, redoc_url=None, openapi_url=None)
+    new_app = FastAPI(**kwargs)
+    new_app.add_middleware(SecurityMiddleware)
+    _add_cors_if_configured(new_app)
+    return new_app
 
-# CORS — only if ALLOWED_ORIGINS is set
-if settings.ALLOWED_ORIGINS:
-    origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
-    if origins:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=origins,
-            allow_credentials=False,
-            allow_methods=["GET", "POST", "OPTIONS"],
-            allow_headers=["Content-Type", "X-Access-Code"],
-        )
+
+app = create_app()
 
 
 # --------------- Security headers middleware ---------------
@@ -119,6 +123,70 @@ async def samples():
     return get_samples()
 
 
+async def _read_and_validate_audio(
+    audio: UploadFile, request_id: str
+) -> tuple[bytes, str] | JSONResponse:
+    """Validate MIME, stream-cap size, verify magic bytes, check duration, and normalise."""
+    content_type = audio.content_type or "application/octet-stream"
+    if not validate_mime_type(content_type):
+        return JSONResponse(
+            status_code=415,
+            content={"detail": "Unsupported media type. Only audio files are accepted.", "request_id": request_id},
+        )
+
+    # Streaming cap: read in 64 KB chunks up to MAX_UPLOAD_BYTES + 1
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await audio.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "File too large. Maximum 2 MB.", "request_id": request_id},
+            )
+        chunks.append(chunk)
+    audio_data = b"".join(chunks)
+
+    if not verify_magic_bytes(audio_data, content_type):
+        return JSONResponse(
+            status_code=415,
+            content={"detail": "File content does not match declared audio type.", "request_id": request_id},
+        )
+
+    ext_map = {
+        "audio/ogg": ".ogg",
+        "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3",
+        "audio/webm": ".webm",
+        "audio/mp4": ".m4a",
+        "audio/x-m4a": ".m4a",
+    }
+    ext = ext_map.get(content_type.lower().split(";")[0].strip(), ".wav")
+
+    if shutil.which("ffprobe"):
+        duration = get_audio_duration_seconds(audio_data, ext=ext)
+        if duration > MAX_AUDIO_SECONDS:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Audio too long. Maximum 35 seconds.", "request_id": request_id},
+            )
+
+    if shutil.which("ffmpeg"):
+        try:
+            audio_data = normalise_audio(audio_data, input_ext=ext)
+            content_type = "audio/wav"
+        except ValueError:
+            return JSONResponse(
+                status_code=415,
+                content={"detail": "Could not decode audio file.", "request_id": request_id},
+            )
+
+    return audio_data, content_type
+
+
 # --------------- Extract endpoint ---------------
 @app.post("/api/extract")
 async def extract(
@@ -129,53 +197,30 @@ async def extract(
 ):
     request_id = str(uuid.uuid4())[:8]
 
-    # Validate language
     if language not in ("hinglish", "benglish"):
         language = "hinglish"
 
-    # Validate today date
     today_date = date.today()
     if today:
         try:
             parsed = date.fromisoformat(today)
-            # Must be within 2 days of server time
             if abs((parsed - today_date).days) <= 2:
                 today_date = parsed
         except ValueError:
             pass
     today_str = today_date.isoformat()
 
-    # Validate MIME type
-    content_type = audio.content_type or "application/octet-stream"
-    if not validate_mime_type(content_type):
-        return JSONResponse(
-            status_code=415,
-            content={"detail": "Unsupported media type. Only audio files are accepted.", "request_id": request_id},
-        )
+    validated = await _read_and_validate_audio(audio, request_id)
+    if isinstance(validated, JSONResponse):
+        return validated
+    audio_data, content_type = validated
 
-    # Read and validate size
-    audio_data = await audio.read()
-    if len(audio_data) > MAX_UPLOAD_BYTES:
-        return JSONResponse(
-            status_code=413,
-            content={"detail": "File too large. Maximum 2 MB.", "request_id": request_id},
-        )
-
-    # Verify magic bytes
-    if not verify_magic_bytes(audio_data, content_type):
-        return JSONResponse(
-            status_code=415,
-            content={"detail": "File content does not match declared audio type.", "request_id": request_id},
-        )
-
-    # Check if LLM is configured
     if not settings.llm_configured:
         return JSONResponse(
             status_code=503,
             content={"detail": "LLM not configured. Use sample mode.", "request_id": request_id},
         )
 
-    # Call model
     try:
         extraction = await call_model_extract(audio_data, content_type, today_str, language)
         result = build_extract_response(extraction, language)
@@ -203,25 +248,10 @@ async def command(
     if context not in ("consent", "confirm", "correct"):
         context = "consent"
 
-    content_type = audio.content_type or "application/octet-stream"
-    if not validate_mime_type(content_type):
-        return JSONResponse(
-            status_code=415,
-            content={"detail": "Unsupported media type.", "request_id": request_id},
-        )
-
-    audio_data = await audio.read()
-    if len(audio_data) > MAX_UPLOAD_BYTES:
-        return JSONResponse(
-            status_code=413,
-            content={"detail": "File too large. Maximum 2 MB.", "request_id": request_id},
-        )
-
-    if not verify_magic_bytes(audio_data, content_type):
-        return JSONResponse(
-            status_code=415,
-            content={"detail": "File content does not match declared audio type.", "request_id": request_id},
-        )
+    validated = await _read_and_validate_audio(audio, request_id)
+    if isinstance(validated, JSONResponse):
+        return validated
+    audio_data, content_type = validated
 
     if not settings.llm_configured:
         return JSONResponse(

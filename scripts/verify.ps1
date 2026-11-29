@@ -19,7 +19,9 @@ if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: secrets found" -ForegroundColor Red
 
 Write-Host "[4/5] Docker build & health check..." -ForegroundColor Yellow
 docker compose build --quiet
+if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: docker compose build" -ForegroundColor Red; exit 1 }
 docker compose up -d
+if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: docker compose up" -ForegroundColor Red; exit 1 }
 Write-Host "Waiting for health check..."
 $healthy = $false
 for ($i = 0; $i -lt 30; $i++) {
@@ -38,13 +40,17 @@ if ($health.llm_configured -ne $false) {
     docker compose down; exit 1
 }
 
-Write-Host "[5/5] Checking for key patterns in running app..." -ForegroundColor Yellow
+Write-Host "[5/5] Checking for key patterns in running app and built bundle..." -ForegroundColor Yellow
 $index = Invoke-WebRequest -Uri "http://localhost:3000/" -UseBasicParsing
 if ($index.Content -notmatch '<div id="root">') {
     Write-Host "FAIL: index.html missing root" -ForegroundColor Red; docker compose down; exit 1
 }
 if ($index.Content -match 'AIza|sk-|BEGIN PRIVATE') {
     Write-Host "FAIL: secrets in frontend" -ForegroundColor Red; docker compose down; exit 1
+}
+$bundleSecrets = docker compose exec -T app grep -rnE 'AIza[A-Za-z0-9_-]{35}|sk-[A-Za-z0-9]{20,}|-----BEGIN' /app/static/ 2>$null
+if ($LASTEXITCODE -eq 0 -and $bundleSecrets) {
+    Write-Host "FAIL: secrets in built bundle" -ForegroundColor Red; docker compose down; exit 1
 }
 
 docker compose down

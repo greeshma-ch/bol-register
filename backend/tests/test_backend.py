@@ -23,6 +23,9 @@ from backend.app.samples import get_samples, get_sample_by_id
 
 @pytest.fixture
 def client():
+    from backend.app.security import rate_limiter
+    rate_limiter._minute_counts.clear()
+    rate_limiter._daily_counts.clear()
     return TestClient(app)
 
 
@@ -293,6 +296,9 @@ class TestFormulaInjection:
     def test_cr_prefix(self):
         assert sanitize_cell("\rcmd") == "'\rcmd"
 
+    def test_newline_prefix(self):
+        assert sanitize_cell("\ncmd") == "'\ncmd"
+
     def test_normal_string(self):
         assert sanitize_cell("Sunita Devi") == "Sunita Devi"
 
@@ -446,9 +452,43 @@ class TestCORS:
         )
         assert "Access-Control-Allow-Origin" not in resp.headers
 
-    def test_cors_with_allowed_origin(self):
-        # This would require setting ALLOWED_ORIGINS env var, testing the logic
-        pass  # Covered by integration test
+    def test_cors_with_allowed_origin(self, monkeypatch):
+        from fastapi import FastAPI
+        from backend.app.config import settings
+        from backend.app.main import _add_cors_if_configured
+
+        monkeypatch.setattr(settings, "ALLOWED_ORIGINS", "https://trusted.example.com")
+        cors_app = FastAPI()
+        _add_cors_if_configured(cors_app)
+
+        @cors_app.post("/api/extract")
+        async def _dummy():
+            return {"ok": True}
+
+        cors_client = TestClient(cors_app)
+
+        # Allowed origin preflight
+        ok_resp = cors_client.options(
+            "/api/extract",
+            headers={
+                "Origin": "https://trusted.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type,X-Access-Code",
+            },
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.headers.get("Access-Control-Allow-Origin") == "https://trusted.example.com"
+        assert "Origin" in ok_resp.headers.get("Vary", "")
+
+        # Disallowed origin preflight
+        bad_resp = cors_client.options(
+            "/api/extract",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert "Access-Control-Allow-Origin" not in bad_resp.headers
 
 
 # ==================== Samples ====================
@@ -546,9 +586,21 @@ class TestSchemaValidation:
 
 # ==================== Mocked extraction ====================
 
+def _make_valid_wav() -> bytes:
+    """Create a minimal valid 16 kHz mono PCM WAV (0.1s silence)."""
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 1600)
+    return buf.getvalue()
+
+
 class TestMockedExtraction:
     def test_extract_returns_503_without_key(self, client):
-        wav_data = b"RIFF" + b"\x00" * 100
+        wav_data = _make_valid_wav()
         resp = client.post(
             "/api/extract",
             files={"audio": ("test.wav", io.BytesIO(wav_data), "audio/wav")},
@@ -557,13 +609,91 @@ class TestMockedExtraction:
         assert resp.status_code == 503
 
     def test_command_returns_503_without_key(self, client):
-        wav_data = b"RIFF" + b"\x00" * 100
+        wav_data = _make_valid_wav()
         resp = client.post(
             "/api/command",
             files={"audio": ("test.wav", io.BytesIO(wav_data), "audio/wav")},
             data={"language": "hinglish", "context": "consent"},
         )
         assert resp.status_code == 503
+
+    def test_extract_live_mocked_success(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        mock_resp = MagicMock()
+        mock_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Meena Kumari",
+                "category": "pregnant_woman",
+                "pregnancy_month": 5,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [{"type": "ifa", "quantity": None}],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "Meena Kumari, paanch mahina pregnant."
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("test.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "today": date.today().isoformat()},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["records"]) == 1
+        assert data["records"][0]["beneficiary_name"] == "Meena Kumari"
+        assert data["followup"] == "Weight kitna tha?"
+
+    def test_extract_live_mocked_malformed_rejected(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        mock_resp = MagicMock()
+        mock_resp.text = "NOT VALID JSON {{"
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("test.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 502
+        assert "NOT VALID JSON" not in resp.text
+
+
+# ==================== Access code ====================
+
+class TestAccessCode:
+    def test_access_code_enforced_when_set(self, client, monkeypatch):
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "APP_ACCESS_CODE", "secret-123")
+
+        # Health endpoint remains accessible
+        assert client.get("/api/health").status_code == 200
+
+        # /api/samples without code -> 403
+        assert client.get("/api/samples").status_code == 403
+        # Wrong code -> 403
+        assert client.get("/api/samples", headers={"X-Access-Code": "wrong"}).status_code == 403
+        # Correct code -> 200
+        assert client.get("/api/samples", headers={"X-Access-Code": "secret-123"}).status_code == 200
 
 
 # ==================== Export endpoint ====================

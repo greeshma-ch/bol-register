@@ -26,10 +26,15 @@ HEALTH=$(curl -sf http://localhost:3000/api/health)
 echo "Health: $HEALTH"
 echo "$HEALTH" | grep -q '"llm_configured":false' || { echo "FAIL: expected llm_configured false"; docker compose down; exit 1; }
 
-echo "[5/5] Checking for key patterns in running app..."
+echo "[5/5] Checking for key patterns in running app and built bundle..."
 INDEX=$(curl -sf http://localhost:3000/)
 echo "$INDEX" | grep -q '<div id="root">' || { echo "FAIL: index.html missing root"; docker compose down; exit 1; }
 echo "$INDEX" | grep -qiE 'AIza|sk-|BEGIN PRIVATE' && { echo "FAIL: secrets in frontend"; docker compose down; exit 1; }
+if docker compose exec -T app grep -rnE 'AIza[A-Za-z0-9_-]{35}|sk-[A-Za-z0-9]{20,}|-----BEGIN' /app/static/ 2>/dev/null; then
+  echo "FAIL: secrets in built bundle"
+  docker compose down
+  exit 1
+fi
 
 docker compose down
 echo "=== ALL CHECKS PASSED ==="
