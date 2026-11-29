@@ -1,4 +1,5 @@
 import { RegisterRow } from '../types';
+import { LABELS } from '../state/i18n';
 
 interface Props {
   rows: RegisterRow[];
@@ -36,9 +37,7 @@ export default function RegisterTable({ rows, language }: Props) {
           {rows.length === 0 ? (
             <tr>
               <td colSpan={12} className="text-center py-8 text-gray-400">
-                {language === 'hinglish'
-                  ? 'कोई entry नहीं — mic दबाकर बोलिये'
-                  : 'কোনো entry নেই — mic টিপে বলুন'}
+                {LABELS[language].emptyTable}
               </td>
             </tr>
           ) : (

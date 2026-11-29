@@ -7,6 +7,8 @@ import {
   fetchHealth, fetchSamples, postExtract, postCommand, postExport, setAccessCode
 } from './api';
 import { recordToRow, checkPlausibilityClient } from './state/helpers';
+import { LABELS } from './state/i18n';
+import { formatReadbackText } from './state/readback';
 import { speak, cancelSpeech } from './hooks/useTTS';
 import { useAudioRecorder } from './hooks/useAudioRecorder';
 import { useUpload } from './hooks/useUpload';
@@ -28,6 +30,7 @@ function App() {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [showSampleMenu, setShowSampleMenu] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
+  const [ttsFallbackNote, setTtsFallbackNote] = useState('');
   const [currentRecords, setCurrentRecords] = useState<ExtractionRecord[]>([]);
   const [currentRecordIndex, setCurrentRecordIndex] = useState(0);
   const [consentGiven, setConsentGiven] = useState(false);
@@ -41,6 +44,7 @@ function App() {
   const [accessCodeError, setAccessCodeError] = useState('');
 
   const pendingContextRef = useRef<'extract' | 'consent' | 'confirm' | 'correct' | 'followup'>('extract');
+  const t = LABELS[language];
 
   const loadInitialData = useCallback(async () => {
     try {
@@ -75,14 +79,6 @@ function App() {
 
   const sampleMode = !health?.llm_configured;
 
-  const consentText = language === 'hinglish'
-    ? 'Parivar ki sahmati mili? Haan ya na boliye.'
-    : 'Poribaar er shommoti peye chhen? Haan ba na bolun.';
-
-  const retryAudioMsg = language === 'hinglish'
-    ? 'Awaaz saaf nahi aayi, ek baar phir boliye.'
-    : 'Awaaj porishkar shona gelo na, abar bolun.';
-
   // ========== Prompt confirmation for current record ==========
   const promptRecordConfirmation = useCallback(async (records: ExtractionRecord[], idx: number) => {
     const rec = records[idx];
@@ -94,31 +90,22 @@ function App() {
     }
 
     const plausibilityFlags = checkPlausibilityClient(rec);
-    const hasUncertain = (rec.uncertain_fields?.length ?? 0) > 0 || plausibilityFlags.length > 0;
+    const allUncertain = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags]));
+    const hasUncertain = allUncertain.length > 0;
+
+    const baseReadback = rec.readback_text || (rec.beneficiary_name ? `${rec.beneficiary_name}` : '');
+    const formattedReadback = formatReadbackText(baseReadback, language);
+    const prefix = records.length > 1 ? `(${idx + 1}/${records.length}) ` : '';
+    const displayMessage = hasUncertain
+      ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
+      : `${prefix}${formattedReadback}`;
 
     setMicState('speaking');
-    if (rec.readback_text) {
-      setStatusMessage(rec.readback_text);
-      await speak(rec.readback_text, language);
-    }
+    setStatusMessage(displayMessage);
+    await speak(formattedReadback, language, setTtsFallbackNote);
 
     setMicState('confirm');
     pendingContextRef.current = 'confirm';
-
-    if (hasUncertain) {
-      const warnFields = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags])).join(', ');
-      const warnMsg = language === 'hinglish'
-        ? `Dhyan dein (${warnFields}). Confirm karke Save ya Badlo dabayein.`
-        : `Lokkho korun (${warnFields}). Confirm kore Save ba Bodlan tipun.`;
-      setStatusMessage(warnMsg);
-      await speak(warnMsg, language);
-    } else {
-      const confirmMsg = language === 'hinglish'
-        ? `(${idx + 1}/${records.length}) Theek hai? Save, badlo, ya cancel boliye.`
-        : `(${idx + 1}/${records.length}) Thik ache? Save, bodlan, ba cancel bolun.`;
-      setStatusMessage(confirmMsg);
-      await speak(confirmMsg, language);
-    }
   }, [language]);
 
   // ========== Save / Advance / Cancel helpers ==========
@@ -160,11 +147,8 @@ function App() {
     const rec = currentRecords[currentRecordIndex];
     if (rec) {
       saveRecordRow(rec);
-      setStatusMessage(
-        offlineMode
-          ? (language === 'hinglish' ? '📶 Network nahi / Offline, entry queued.' : '📶 Offline, entry queued.')
-          : (language === 'hinglish' ? '✅ Entry save हो गई!' : '✅ Entry save হয়ে গেছে!')
-      );
+      setStatusMessage(offlineMode ? LABELS[language].savedOffline : LABELS[language].saved);
+      setTtsFallbackNote('');
       await advanceOrFinishRecords(currentRecords, currentRecordIndex);
     } else {
       setMicState('idle');
@@ -172,7 +156,8 @@ function App() {
   }, [currentRecords, currentRecordIndex, saveRecordRow, offlineMode, language, advanceOrFinishRecords]);
 
   const handleCancelAction = useCallback(async () => {
-    setStatusMessage(language === 'hinglish' ? 'Entry cancel की गई।' : 'Entry cancel করা হয়েছে।');
+    setStatusMessage(LABELS[language].cancelled);
+    setTtsFallbackNote('');
     await advanceOrFinishRecords(currentRecords, currentRecordIndex);
   }, [language, currentRecords, currentRecordIndex, advanceOrFinishRecords]);
 
@@ -180,6 +165,7 @@ function App() {
   const handleRecordingComplete = useCallback(async (blob: Blob) => {
     const context = pendingContextRef.current;
     const today = new Date().toISOString().split('T')[0];
+    const lt = LABELS[language];
 
     if (context === 'consent') {
       setMicState('thinking');
@@ -188,17 +174,17 @@ function App() {
         if (result.intent === 'yes') {
           setConsentGiven(true);
           setMicState('idle');
-          setStatusMessage(language === 'hinglish' ? 'धन्यवाद। अब बोलिये।' : 'ধন্যবাদ। এবার বলুন।');
+          setStatusMessage(lt.consentYesFeedback);
         } else {
           setMicState('idle');
-          setStatusMessage(language === 'hinglish' ? 'ठीक है, कुछ record नहीं किया।' : 'ঠিক আছে, কিছু record করা হয়নি।');
+          setStatusMessage(lt.consentNoFeedback);
         }
       } catch (err: unknown) {
         if (err instanceof Error && err.message === 'ACCESS_CODE_REQUIRED') {
           setNeedsAccessCode(true);
         }
         setMicState('error');
-        setStatusMessage(language === 'hinglish' ? 'Network error. Button दबाएं।' : 'Network error. Button টিপুন।');
+        setStatusMessage(lt.networkQueued);
       }
       return;
     }
@@ -210,9 +196,8 @@ function App() {
         if (result.intent === 'save') {
           await handleSaveAction();
         } else if (result.intent === 'change') {
-          const askChange = language === 'hinglish' ? 'Kya badlana hai?' : 'Ki bodlate hobe?';
-          setStatusMessage(askChange);
-          await speak(askChange, language);
+          setStatusMessage(lt.askChange);
+          await speak(lt.askChange, language, setTtsFallbackNote);
           setEditingRecord(currentRecords[currentRecordIndex] || null);
           setShowManualModal(true);
           setMicState('idle');
@@ -220,18 +205,18 @@ function App() {
           await handleCancelAction();
         } else {
           setMicState('confirm');
-          setStatusMessage(language === 'hinglish' ? 'Save, badlo, ya cancel boliye.' : 'Save, bodlan, ba cancel bolun.');
+          setStatusMessage(`${lt.save} / ${lt.change} / ${lt.cancel}`);
         }
       } catch {
         setMicState('error');
-        setStatusMessage('Network error.');
+        setStatusMessage(lt.networkQueued);
       }
       return;
     }
 
     // Extract or followup
     setMicState('thinking');
-    setStatusMessage(language === 'hinglish' ? 'सुन लिया, process हो रहा...' : 'শুনেছি, process হচ্ছে...');
+    setStatusMessage(lt.processing);
 
     try {
       const response: ExtractAPIResponse = await postExtract(blob, language, today);
@@ -241,22 +226,21 @@ function App() {
         if (nextRetry <= 2) {
           setEmptyRetryCount(nextRetry);
           setMicState('speaking');
-          setStatusMessage(retryAudioMsg);
-          await speak(retryAudioMsg, language);
+          setStatusMessage(lt.retryAudio);
+          await speak(lt.retryAudio, language, setTtsFallbackNote);
           setMicState('idle');
         } else {
           setEmptyRetryCount(0);
           setMicState('idle');
           setEditingRecord(null);
           setShowManualModal(true);
-          setStatusMessage(language === 'hinglish' ? 'Register में टाइप करें।' : 'Register-এ টাইপ করুন।');
+          setStatusMessage(lt.typeInRegister);
         }
         return;
       }
 
       setEmptyRetryCount(0);
 
-      // Attach any server plausibility flags into uncertain_fields
       const flaggedRecords = response.records.map((rec, idx) => {
         const pFlags = response.plausibility_flags?.[String(idx)] || [];
         return {
@@ -268,26 +252,24 @@ function App() {
       setCurrentRecords(flaggedRecords);
       setCurrentRecordIndex(0);
 
-      // Check for missing fields
       if (response.followup) {
         if (followupCount < 2) {
           setFollowupCount((c) => c + 1);
           setMicState('speaking');
           setStatusMessage(response.followup);
-          await speak(response.followup, language);
+          await speak(response.followup, language, setTtsFallbackNote);
           setMicState('followup');
           pendingContextRef.current = 'followup';
-          setStatusMessage(language === 'hinglish' ? 'जवाब दीजिए...' : 'উত্তর দিন...');
+          setStatusMessage(lt.answerPrompt);
           return;
         } else {
-          // After 2 follow-ups, save as Incomplete
           for (const rec of flaggedRecords) {
             saveRecordRow(rec, offlineMode ? 'Pending sync' : 'Incomplete');
           }
           setCurrentRecords([]);
           setFollowupCount(0);
           setMicState('idle');
-          setStatusMessage(language === 'hinglish' ? '⚠️ Incomplete entry save की गई।' : '⚠️ Incomplete entry save করা হয়েছে।');
+          setStatusMessage(lt.incompleteSaved);
           return;
         }
       }
@@ -299,13 +281,11 @@ function App() {
         setMicState('idle');
         return;
       }
-      // API failure or no network -> queue entry notice
       setMicState('error');
-      const netMsg = language === 'hinglish' ? 'Network nahi, entry queued.' : 'Network nei, entry queued.';
-      setStatusMessage(netMsg);
+      setStatusMessage(lt.networkQueued);
     }
   }, [
-    language, emptyRetryCount, retryAudioMsg, followupCount, offlineMode,
+    language, emptyRetryCount, followupCount, offlineMode,
     currentRecords, currentRecordIndex, handleSaveAction, handleCancelAction,
     promptRecordConfirmation, saveRecordRow,
   ]);
@@ -331,8 +311,8 @@ function App() {
     if (micState === 'idle') {
       if (!consentGiven) {
         setMicState('consent');
-        setStatusMessage(consentText);
-        speak(consentText, language).then(() => {
+        setStatusMessage(t.consentPrompt);
+        speak(t.consentPrompt, language, setTtsFallbackNote).then(() => {
           pendingContextRef.current = 'consent';
           startRecording();
           setMicState('listening');
@@ -342,7 +322,7 @@ function App() {
         setFollowupCount(0);
         startRecording();
         setMicState('listening');
-        setStatusMessage(language === 'hinglish' ? 'बोलिये...' : 'বলুন...');
+        setStatusMessage(t.speakPrompt);
       }
     } else if (micState === 'followup') {
       pendingContextRef.current = 'followup';
@@ -357,28 +337,29 @@ function App() {
     } else if (micState === 'error') {
       setMicState('idle');
       setStatusMessage('');
+      setTtsFallbackNote('');
     }
-  }, [micState, sampleMode, consentGiven, consentText, language, startRecording, stopRecording]);
+  }, [micState, sampleMode, consentGiven, t, language, startRecording, stopRecording]);
 
   // ========== On-screen button handler ==========
   const handleButtonAction = useCallback(async (action: 'yes' | 'no' | 'save' | 'change' | 'cancel') => {
     cancelSpeech();
     stopRecording();
+    const lt = LABELS[language];
 
     if (action === 'yes') {
       setConsentGiven(true);
       setMicState('idle');
-      setStatusMessage(language === 'hinglish' ? 'धन्यवाद। Mic दबाकर बोलिये।' : 'ধন্যবাদ। Mic টিপে বলুন।');
+      setStatusMessage(lt.consentYesFeedback);
     } else if (action === 'no') {
       setConsentGiven(false);
       setMicState('idle');
-      setStatusMessage(language === 'hinglish' ? 'ठीक है, कुछ record नहीं किया।' : 'ঠিক আছে, কিছু record করা হয়নি।');
+      setStatusMessage(lt.consentNoFeedback);
     } else if (action === 'save') {
       await handleSaveAction();
     } else if (action === 'change') {
-      const askChange = language === 'hinglish' ? 'Kya badlana hai?' : 'Ki bodlate hobe?';
-      setStatusMessage(askChange);
-      await speak(askChange, language);
+      setStatusMessage(lt.askChange);
+      await speak(lt.askChange, language, setTtsFallbackNote);
       setEditingRecord(currentRecords[currentRecordIndex] || null);
       setShowManualModal(true);
       setMicState('idle');
@@ -389,9 +370,10 @@ function App() {
 
   // ========== Sample selection handler ==========
   const handleSampleSelect = useCallback(async (sample: Sample) => {
+    const lt = LABELS[language];
     setShowSampleMenu(false);
     setMicState('thinking');
-    setStatusMessage(language === 'hinglish' ? 'Sample process हो रहा...' : 'Sample process হচ্ছে...');
+    setStatusMessage(lt.processing);
 
     await new Promise((r) => setTimeout(r, 600));
 
@@ -402,13 +384,11 @@ function App() {
 
     if (records.length === 0) {
       setMicState('speaking');
-      const noDataMsg = language === 'hinglish'
-        ? 'Register ke liye kuch nahi mila.'
-        : 'Register er jonyo kichhu paowa jay ni.';
-      setStatusMessage(noDataMsg);
-      await speak(noDataMsg, language);
+      setStatusMessage(lt.noDataFound);
+      await speak(lt.noDataFound, language, setTtsFallbackNote);
       setMicState('idle');
       setStatusMessage('');
+      setTtsFallbackNote('');
       return;
     }
 
@@ -419,10 +399,10 @@ function App() {
 
   // ========== Offline toggle handler ==========
   const handleToggleOffline = useCallback(() => {
+    const lt = LABELS[language];
     setOfflineMode((prev) => {
       const next = !prev;
       if (!next) {
-        // Sync all Pending sync rows when going back online
         setRows((currentRows) =>
           currentRows.map((r) =>
             r.status === 'Pending sync'
@@ -430,9 +410,9 @@ function App() {
               : r
           )
         );
-        setStatusMessage(language === 'hinglish' ? '✅ Pending entries sync हो गईं!' : '✅ Pending entries sync হয়েছে!');
+        setStatusMessage(lt.syncedOnline);
       } else {
-        setStatusMessage(language === 'hinglish' ? '📴 Offline mode ON (simulated)' : '📴 Offline mode ON (simulated)');
+        setStatusMessage(lt.offlineOn);
       }
       return next;
     });
@@ -443,7 +423,7 @@ function App() {
     setShowManualModal(false);
     setEditingRecord(null);
     saveRecordRow(record);
-    setStatusMessage(language === 'hinglish' ? '✅ Entry save हो गई!' : '✅ Entry save হয়ে গেছে!');
+    setStatusMessage(LABELS[language].saved);
     if (currentRecords.length > 0) {
       await advanceOrFinishRecords(currentRecords, currentRecordIndex);
     }
@@ -499,18 +479,8 @@ function App() {
 
   // ========== Mic label ==========
   const micLabel = (): string => {
-    if (sampleMode && micState === 'idle') return language === 'hinglish' ? 'Sample चुनें' : 'Sample বাছুন';
-    const labels: Record<MicState, Record<Language, string>> = {
-      idle: { hinglish: 'बोलिये', benglish: 'বলুন' },
-      consent: { hinglish: 'सहमति...', benglish: 'সম্মতি...' },
-      listening: { hinglish: 'सुन रहा...', benglish: 'শুনছি...' },
-      thinking: { hinglish: 'सोच रहा...', benglish: 'ভাবছি...' },
-      speaking: { hinglish: 'बोल रहा...', benglish: 'বলছি...' },
-      followup: { hinglish: 'जवाब दीजिए', benglish: 'উত্তর দিন' },
-      confirm: { hinglish: 'पुष्टि करें', benglish: 'নিশ্চিত করুন' },
-      error: { hinglish: 'त्रुटि', benglish: 'ত্রুটি' },
-    };
-    return labels[micState]?.[language] ?? 'बोलिये';
+    if (sampleMode && micState === 'idle') return t.samplePick;
+    return t.mic[micState] ?? t.mic.idle;
   };
 
   const buttonMode = (): 'consent' | 'confirm' | 'hidden' => {
@@ -523,19 +493,19 @@ function App() {
     <div className="min-h-screen bg-gray-50 flex flex-col">
       {!secureContext && (
         <div className="bg-red-100 border-b border-red-300 text-red-800 text-center py-2 text-sm">
-          ⛔ Mic ki permission dijiye — secure context (HTTPS or localhost) chahiye.
+          Mic ki permission dijiye — secure context (HTTPS or localhost) chahiye.
         </div>
       )}
 
       {permissionDenied && (
         <div className="bg-red-100 border-b border-red-300 text-red-800 text-center py-2 text-sm">
-          🎙️ Mic ki permission dijiye / Mic er permission din.
+          Mic ki permission dijiye / Mic er permission din.
         </div>
       )}
 
       {/* Top bar */}
       <header className="bg-white shadow-sm px-4 py-3 flex items-center justify-between flex-wrap gap-2">
-        <h1 className="text-lg font-bold text-indigo-700">बोल Register</h1>
+        <h1 className="text-lg font-bold text-indigo-700">Bol Register</h1>
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={handleToggleOffline}
@@ -546,7 +516,7 @@ function App() {
             }`}
             aria-pressed={offlineMode}
           >
-            {offlineMode ? '📴 Offline' : '🌐 Online'}
+            {offlineMode ? t.offline : t.online}
           </button>
 
           {!sampleMode && (
@@ -555,7 +525,7 @@ function App() {
               className="text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50"
               title="Upload audio file"
             >
-              📤 Upload
+              {t.upload}
             </button>
           )}
 
@@ -564,7 +534,7 @@ function App() {
             className="text-xs px-2.5 py-1 rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50"
             title="Type entry manually"
           >
-            ✍️ Type
+            {t.type}
           </button>
 
           {rows.length > 0 && (
@@ -572,7 +542,7 @@ function App() {
               onClick={handleExport}
               className="text-xs px-2.5 py-1 rounded-full border border-green-400 text-green-600 hover:bg-green-50"
             >
-              📥 Excel
+              {t.excel}
             </button>
           )}
 
@@ -586,26 +556,36 @@ function App() {
       {/* No-key banner */}
       {sampleMode && (
         <div className="bg-amber-100 border-b border-amber-300 text-amber-800 text-center py-2 text-sm">
-          ⚠️ Gemini key not set. Running recorded samples (not live).
+          Gemini key not set. Running recorded samples (not live).
         </div>
       )}
 
-      {/* Main content */}
-      <main className="flex-1 overflow-auto p-4 pb-32">
+      {/* Main content — reserve bottom padding (>= mic height + 24px + dock) */}
+      <main className="flex-1 overflow-auto p-4 pb-52">
         <RegisterTable rows={rows} language={language} />
       </main>
 
-      {statusMessage && <StatusMessage message={statusMessage} language={language} />}
+      {/* Bottom area ABOVE floating mic: read-back card, then row of equal-width buttons */}
+      <div
+        data-testid="bottom-action-dock"
+        className="fixed bottom-28 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4 flex flex-col items-center gap-2 pointer-events-none"
+      >
+        {(statusMessage || ttsFallbackNote) && (
+          <StatusMessage
+            message={statusMessage}
+            language={language}
+            fallbackNote={ttsFallbackNote}
+          />
+        )}
 
-      {recError && !permissionDenied && (
-        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 z-30 max-w-sm w-full px-4">
-          <div className="bg-red-50 border border-red-200 rounded-lg shadow px-4 py-2 text-center text-sm text-red-700">
+        {recError && !permissionDenied && (
+          <div className="w-full bg-red-50 border border-red-200 rounded-lg shadow px-4 py-2 text-center text-sm text-red-700 pointer-events-auto">
             {recError}
           </div>
-        </div>
-      )}
+        )}
 
-      <OnScreenButtons onAction={handleButtonAction} mode={buttonMode()} language={language} />
+        <OnScreenButtons onAction={handleButtonAction} mode={buttonMode()} language={language} />
+      </div>
 
       <MicButton
         state={micState}

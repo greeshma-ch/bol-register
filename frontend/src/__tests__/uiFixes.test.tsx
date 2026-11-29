@@ -1,0 +1,155 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { LABELS } from '../state/i18n';
+import { formatReadbackText, toNativeScriptForTTS } from '../state/readback';
+import { speak } from '../hooks/useTTS';
+import OnScreenButtons from '../components/OnScreenButtons';
+import App from '../App';
+
+describe('Label map (Roman script)', () => {
+  it('has exact Hinglish and Benglish confirm labels in Roman script', () => {
+    expect(LABELS.hinglish.save).toBe('Save karo');
+    expect(LABELS.hinglish.change).toBe('Badlo');
+    expect(LABELS.hinglish.cancel).toBe('Cancel');
+
+    expect(LABELS.benglish.save).toBe('Save korun');
+    expect(LABELS.benglish.change).toBe('Bodlan');
+    expect(LABELS.benglish.cancel).toBe('Batil');
+  });
+
+  it('renders equal-width wrapping buttons with icons for both languages', () => {
+    const onAction = vi.fn();
+    const { rerender } = render(
+      <OnScreenButtons onAction={onAction} mode="confirm" language="hinglish" />
+    );
+
+    const container = screen.getByTestId('action-buttons');
+    expect(container.className).toContain('flex');
+    expect(container.className).toContain('flex-wrap');
+
+    const saveBtn = screen.getByRole('button', { name: 'Save karo' });
+    const changeBtn = screen.getByRole('button', { name: 'Badlo' });
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+    expect(saveBtn.className).toContain('flex-1');
+    expect(changeBtn.className).toContain('flex-1');
+    expect(cancelBtn.className).toContain('flex-1');
+    expect(saveBtn.querySelector('svg')).toBeInTheDocument();
+    expect(changeBtn.querySelector('svg')).toBeInTheDocument();
+    expect(cancelBtn.querySelector('svg')).toBeInTheDocument();
+
+    rerender(<OnScreenButtons onAction={onAction} mode="confirm" language="benglish" />);
+    expect(screen.getByRole('button', { name: 'Save korun' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Bodlan' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Batil' })).toBeInTheDocument();
+  });
+});
+
+describe('Single closing question & TTS script', () => {
+  it('appends Theek hai? for Hinglish exactly once', () => {
+    const out1 = formatReadbackText('Sunita Devi, weight 52 kilo', 'hinglish');
+    expect(out1).toBe('Sunita Devi, weight 52 kilo. Theek hai?');
+
+    const out2 = formatReadbackText('Sunita Devi, weight 52 kilo. Theek hai?', 'hinglish');
+    expect(out2).toBe('Sunita Devi, weight 52 kilo. Theek hai?');
+    expect(out2.match(/Theek hai\?/gi)?.length).toBe(1);
+  });
+
+  it('appends Thik ache? for Benglish exactly once', () => {
+    const out1 = formatReadbackText('Raju, 24 months, ojon 7.5 kilo.', 'benglish');
+    expect(out1).toBe('Raju, 24 months, ojon 7.5 kilo. Thik ache?');
+
+    const out2 = formatReadbackText('Rina Das, weight 55 kilo. Theek ache?', 'benglish');
+    expect(out2).toBe('Rina Das, weight 55 kilo. Thik ache?');
+    expect(out2.match(/Thik ache\?/gi)?.length).toBe(1);
+  });
+
+  it('converts Hinglish to Devanagari and Benglish to Bengali script for TTS', () => {
+    const hi = toNativeScriptForTTS('Sunita Devi, saat mahina pregnant, weight 52 kilo. Theek hai?', 'hinglish');
+    expect(hi).toContain('महीना');
+    expect(hi).toContain('किलो');
+    expect(hi).toContain('ठीक है?');
+
+    const bn = toNativeScriptForTTS('Raju, ojon shat kilo. Thik ache?', 'benglish');
+    expect(bn).toContain('ওজন');
+    expect(bn).toContain('কিলো');
+    expect(bn).toContain('ঠিক আছে?');
+  });
+
+  it('falls back to Roman text with a visible note when no matching voice exists', async () => {
+    const spokenUtterances: Array<{ text: string; lang: string }> = [];
+    (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: unknown = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [],
+        speak: (u: { text: string; lang: string; onend: (() => void) | null }) => {
+          spokenUtterances.push({ text: u.text, lang: u.lang });
+          u.onend?.();
+        },
+        cancel: vi.fn(),
+      },
+    });
+
+    const onFallback = vi.fn();
+    const res = await speak('Sunita Devi, weight 52 kilo. Theek hai?', 'hinglish', onFallback);
+    expect(res.usedFallback).toBe(true);
+    expect(res.spokenText).toBe('Sunita Devi, weight 52 kilo. Theek hai?');
+    expect(spokenUtterances[0].lang).toBe('hi-IN');
+    expect(onFallback).toHaveBeenCalledWith(LABELS.hinglish.noVoiceNote);
+  });
+});
+
+describe('Layout classes & non-overlapping bottom dock', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = vi.fn((url: RequestInfo | URL) => {
+      const u = url.toString();
+      if (u.endsWith('/api/health')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ status: 'ok', llm_configured: false, mode: 'sample', access_code_required: false }),
+        } as Response);
+      }
+      if (u.endsWith('/api/samples')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([]),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+    }) as unknown as typeof fetch;
+  });
+
+  it('reserves bottom padding on main and places bottom-action-dock above the mic', async () => {
+    const { container } = render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Gemini key not set/i)).toBeInTheDocument();
+    });
+
+    const mainEl = container.querySelector('main');
+    expect(mainEl?.className).toContain('pb-52');
+
+    const dock = screen.getByTestId('bottom-action-dock');
+    expect(dock.className).toContain('fixed');
+    expect(dock.className).toContain('bottom-28');
+    expect(dock.className).toContain('flex-col');
+
+    // Switch language button uses Roman script labels
+    const langBtn = screen.getByRole('button', { name: /Switch to Benglish/i });
+    expect(langBtn).toHaveTextContent('Hinglish');
+    fireEvent.click(langBtn);
+    expect(screen.getByRole('button', { name: /Switch to Hinglish/i })).toHaveTextContent('Benglish');
+  });
+});
