@@ -9,7 +9,7 @@ import {
   getPhraseSpeak,
 } from '../state/readback';
 import { addDaysISO, resolveSampleDates } from '../state/followup';
-import { speak } from '../hooks/useTTS';
+import { speak, clearFrontendTTSCache } from '../hooks/useTTS';
 import OnScreenButtons from '../components/OnScreenButtons';
 import App from '../App';
 
@@ -467,6 +467,7 @@ describe('Layout classes & replay flows', () => {
 describe('TTS priority (clip -> server -> browser)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearFrontendTTSCache();
   });
 
   it('plays pre-generated clip FIRST even when ttsConfigured is true', async () => {
@@ -527,11 +528,69 @@ describe('TTS priority (clip -> server -> browser)', () => {
     };
 
     const speakStr = ttsPhrases.hinglish.followup_weight_kg.speak;
-    const res = await speak(speakStr, 'hinglish', undefined, {
+    const res1 = await speak(speakStr, 'hinglish', undefined, {
       ttsConfigured: true,
+      isFixedPhrase: false,
       clipManifest: {},
     });
-    expect(res.source).toBe('server');
+    expect(res1.source).toBe('server');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/tts',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    // Second identical dynamic read-back uses frontend cache
+    const res2 = await speak(speakStr, 'hinglish', undefined, {
+      ttsConfigured: true,
+      isFixedPhrase: false,
+      clipManifest: {},
+    });
+    expect(res2.source).toBe('cache');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('always attempts POST /api/tts when not in Sample Mode, and skips it in Sample Mode', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new Error('TTS unavailable')));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: unknown = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) {
+        this.text = t;
+      }
+    };
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      value: {
+        getVoices: () => [{ lang: 'hi-IN', name: 'Hindi' }],
+        speak: (u: { onend: (() => void) | null }) => u.onend?.(),
+        cancel: vi.fn(),
+      },
+    });
+
+    const speakStr = ttsPhrases.hinglish.consent.speak;
+    const sampleRes = await speak(speakStr, 'hinglish', undefined, {
+      ttsConfigured: false,
+      sampleMode: true,
+      isFixedPhrase: true,
+      clipManifest: {},
+    });
+    expect(sampleRes.source).toBe('browser');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const liveRes = await speak(speakStr, 'hinglish', undefined, {
+      ttsConfigured: false,
+      sampleMode: false,
+      isFixedPhrase: true,
+      clipManifest: {},
+    });
+    expect(liveRes.source).toBe('browser');
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/tts',
       expect.objectContaining({ method: 'POST' })

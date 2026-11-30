@@ -96,7 +96,9 @@ def main() -> int:
         return 1
 
     phrases = json.loads(PHRASES_PATH.read_text(encoding="utf-8"))
-    tts_url = os.getenv("GNANI_TTS_URL", "https://tts.gnani.ai/api/v1/synthesize")
+    tts_url = os.getenv("GNANI_TTS_URL") or "https://tts.gnani.ai/api/v1/synthesize"
+    voice_hinglish = os.getenv("GNANI_VOICE_HINGLISH") or "hi-IN-default"
+    voice_benglish = os.getenv("GNANI_VOICE_BENGLISH") or "bn-IN-default"
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
     items: list[tuple[str, str]] = []
@@ -129,9 +131,10 @@ def main() -> int:
             fname = clip_filename(lang, speak_text)
             out_path = AUDIO_DIR / fname
             lang_code = "bn-IN" if lang == "benglish" else "hi-IN"
+            voice = voice_benglish if lang == "benglish" else voice_hinglish
             resp = client.post(
                 tts_url,
-                json={"text": speak_text, "language": lang_code, "format": "mp3"},
+                json={"text": speak_text, "language": lang_code, "voice": voice, "format": "mp3"},
                 headers=headers,
             )
             resp.raise_for_status()

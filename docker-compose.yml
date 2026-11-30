@@ -1,10 +1,16 @@
 services:
   app:
     build: .
-    ports: ["3000:3000"]
+    ports: [ "3000:3000" ]
     environment:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
-    security_opt: ["no-new-privileges:true"]
-    healthcheck: { test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"], interval: 15s, timeout: 3s, retries: 5 }
+      - GNANI_API_KEY=${GNANI_API_KEY:-}
+      - GNANI_TTS_URL=${GNANI_TTS_URL:-}
+      - GNANI_TTS_MODEL=${GNANI_TTS_MODEL:-}
+      - GNANI_VOICE_HINGLISH=${GNANI_VOICE_HINGLISH:-}
+      - GNANI_VOICE_BENGLISH=${GNANI_VOICE_BENGLISH:-}
+      - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-}
+    security_opt: [ "no-new-privileges:true" ]
+    healthcheck: { test: [ "CMD", "curl", "-f", "http://localhost:3000/api/health" ], interval: 15s, timeout: 3s, retries: 5 }

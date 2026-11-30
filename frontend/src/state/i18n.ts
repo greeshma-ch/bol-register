@@ -33,6 +33,8 @@ export interface LanguageLabels {
   typeInRegister: string;
   incompleteSaved: string;
   networkQueued: string;
+  serviceBusy: string;
+  retryLabel: string;
   syncedOnline: string;
   offlineOn: string;
   speakPrompt: string;
@@ -100,6 +102,8 @@ export const LABELS: Record<Language, LanguageLabels> = {
     typeInRegister: 'Register mein type karein.',
     incompleteSaved: 'Incomplete entry save ki gayi.',
     networkQueued: 'Network nahi, entry queued.',
+    serviceBusy: 'Service busy. Dobara try karein.',
+    retryLabel: 'Retry',
     syncedOnline: 'Pending entries sync ho gayin!',
     offlineOn: 'Offline mode ON (simulated)',
     speakPrompt: 'Boliye...',
@@ -162,6 +166,8 @@ export const LABELS: Record<Language, LanguageLabels> = {
     typeInRegister: 'Register-e type korun.',
     incompleteSaved: 'Incomplete entry save kora hoyeche.',
     networkQueued: 'Network nei, entry queued.',
+    serviceBusy: 'Service busy. Abar try korun.',
+    retryLabel: 'Retry',
     syncedOnline: 'Pending entries sync hoyeche!',
     offlineOn: 'Offline mode ON (simulated)',
     speakPrompt: 'Bolun...',

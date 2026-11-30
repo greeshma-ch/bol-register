@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 interface UseUploadReturn {
   triggerUpload: () => void;
@@ -12,6 +12,19 @@ export function useUpload(
   onError: (msg: string) => void
 ): UseUploadReturn {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const onFileRef = useRef(onFile);
+  const onErrorRef = useRef(onError);
+  onFileRef.current = onFile;
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    return () => {
+      if (inputRef.current) {
+        inputRef.current.remove();
+        inputRef.current = null;
+      }
+    };
+  }, []);
 
   const triggerUpload = () => {
     // Create a hidden file input
@@ -26,17 +39,17 @@ export function useUpload(
 
         // Validate type
         if (!file.type.startsWith('audio/')) {
-          onError('Only audio files accepted (.ogg, .wav, .mp3)');
+          onErrorRef.current('Only audio files accepted (.ogg, .wav, .mp3)');
           return;
         }
 
         // Validate size
         if (file.size > MAX_FILE_SIZE) {
-          onError('File too large. Maximum 2 MB.');
+          onErrorRef.current('File too large. Maximum 2 MB.');
           return;
         }
 
-        onFile(file);
+        onFileRef.current(file);
         input.value = ''; // reset
       });
       document.body.appendChild(input);

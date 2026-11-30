@@ -25,6 +25,7 @@ ALLOWED_MIME_TYPES = set(AUDIO_SIGNATURES.keys())
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
 MAX_AUDIO_SECONDS = 35
+MAX_COMMAND_SECONDS = 4
 
 
 def validate_mime_type(content_type: str) -> bool:

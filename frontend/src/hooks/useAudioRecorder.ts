@@ -1,12 +1,17 @@
 import { useRef, useCallback, useState } from 'react';
 
 const SILENCE_THRESHOLD = 0.01; // RMS below this = silence
-const SILENCE_DURATION_MS = 2000; // 2 seconds of silence to auto-stop
-const MAX_DURATION_MS = 30000; // 30 seconds max
+const DEFAULT_SILENCE_MS = 2000; // 2 seconds for notes
+const DEFAULT_MAX_DURATION_MS = 30000; // 30 seconds max
+
+export interface StartRecordingOptions {
+  silenceMs?: number;
+  maxDurationMs?: number;
+}
 
 interface UseAudioRecorderReturn {
   isRecording: boolean;
-  startRecording: () => Promise<void>;
+  startRecording: (options?: StartRecordingOptions) => Promise<void>;
   stopRecording: () => void;
   error: string | null;
   permissionDenied: boolean;
@@ -26,6 +31,8 @@ export function useAudioRecorder(
   const chunksRef = useRef<Blob[]>([]);
   const silenceStartRef = useRef<number | null>(null);
   const recordingStartRef = useRef<number>(0);
+  const silenceMsRef = useRef<number>(DEFAULT_SILENCE_MS);
+  const maxDurationMsRef = useRef<number>(DEFAULT_MAX_DURATION_MS);
   const rafRef = useRef<number | null>(null);
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -78,8 +85,8 @@ export function useAudioRecorder(
     if (rms < SILENCE_THRESHOLD) {
       if (silenceStartRef.current === null) {
         silenceStartRef.current = now;
-      } else if (now - silenceStartRef.current >= SILENCE_DURATION_MS) {
-        // 2 seconds of silence — auto-stop
+      } else if (now - silenceStartRef.current >= silenceMsRef.current) {
+        // Silence threshold reached — auto-stop
         stopRecording();
         return;
       }
@@ -88,7 +95,7 @@ export function useAudioRecorder(
     }
 
     // Check max duration
-    if (now - recordingStartRef.current >= MAX_DURATION_MS) {
+    if (now - recordingStartRef.current >= maxDurationMsRef.current) {
       stopRecording();
       return;
     }
@@ -96,10 +103,12 @@ export function useAudioRecorder(
     rafRef.current = requestAnimationFrame(checkSilence);
   }, [stopRecording]);
 
-  const startRecording = useCallback(async () => {
+  const startRecording = useCallback(async (options?: StartRecordingOptions) => {
     setError(null);
     setPermissionDenied(false);
     chunksRef.current = [];
+    silenceMsRef.current = options?.silenceMs ?? DEFAULT_SILENCE_MS;
+    maxDurationMsRef.current = options?.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -154,7 +163,7 @@ export function useAudioRecorder(
       // Max duration failsafe
       maxTimerRef.current = setTimeout(() => {
         stopRecording();
-      }, MAX_DURATION_MS + 500);
+      }, maxDurationMsRef.current + 500);
 
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : 'Unknown error';

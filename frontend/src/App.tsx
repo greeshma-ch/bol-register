@@ -4,7 +4,7 @@ import {
   ExtractionRecord, ExtractAPIResponse
 } from './types';
 import {
-  fetchHealth, fetchSamples, postExtract, postCommand, postExport, setAccessCode
+  APIError, fetchHealth, fetchSamples, postExtract, postCommand, postExport, setAccessCode
 } from './api';
 import { recordToRow, checkPlausibilityClient } from './state/helpers';
 import { LABELS } from './state/i18n';
@@ -19,10 +19,21 @@ import {
   getFollowupSpeak,
   resolveSampleDates,
   applySampleFollowupAnswer,
-  mergeLiveFollowupRecord,
+  mergeSingleFieldValue,
+  applyRecordUpdateToRow,
+  findTargetRowIndex,
+  findRowIndexByName,
+  mergeUpdateRecords,
 } from './state/followup';
-import { speak, cancelSpeech } from './hooks/useTTS';
-import { useAudioRecorder } from './hooks/useAudioRecorder';
+import {
+  CommandContext,
+  CommandIntent,
+  abortActiveSpeechRecognition,
+  isSpeechRecognitionAvailable,
+  listenForLocalCommand,
+} from './state/commandRecognition';
+import { speak, cancelSpeech, isTTSSpeaking, getLastSpokenPrompt } from './hooks/useTTS';
+import { StartRecordingOptions, useAudioRecorder } from './hooks/useAudioRecorder';
 import { useUpload } from './hooks/useUpload';
 
 import RegisterTable from './components/RegisterTable';
@@ -33,6 +44,12 @@ import LanguageToggle from './components/LanguageToggle';
 import StatusMessage from './components/StatusMessage';
 import ManualEntryModal from './components/ManualEntryModal';
 import AccessCodeModal from './components/AccessCodeModal';
+
+function logTiming(label: string, sinceMs: number) {
+  if (import.meta.env.DEV && sinceMs > 0) {
+    console.debug(`[Timing] ${label}: ${Math.round(performance.now() - sinceMs)}ms`);
+  }
+}
 
 function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -56,11 +73,40 @@ function App() {
   const [needsAccessCode, setNeedsAccessCode] = useState(false);
   const [accessCodeError, setAccessCodeError] = useState('');
   const [clipManifest, setClipManifest] = useState<Record<string, string>>({});
+  const [showButtons, setShowButtons] = useState(false);
+  const [hasPendingRetry, setHasPendingRetry] = useState(false);
 
-  const pendingContextRef = useRef<'extract' | 'consent' | 'confirm' | 'correct' | 'followup'>('extract');
+  const pendingContextRef = useRef<'extract' | 'consent' | 'confirm' | 'correct' | 'followup' | 'update_clarify'>('extract');
   const pendingFollowupFieldRef = useRef<string>('');
+  const pendingUpdatePatchRef = useRef<ExtractionRecord | null>(null);
+  const sameFieldRetryRef = useRef<number>(0);
+  const isSpeakingRef = useRef(false);
+  const isProcessingRef = useRef(false);
+  const lastSpokenPromptRef = useRef('');
+  const startRecordingRef = useRef<(opts?: StartRecordingOptions) => Promise<void>>(async () => {});
   const stopRecordingRef = useRef<() => void>(() => {});
+  const skipNextCommandClipRef = useRef(false);
+  const localCommandCancelRef = useRef<(() => void) | null>(null);
+  const buttonDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRetryBlobRef = useRef<Blob | null>(null);
+
+  // Dev timing markers
+  const speechEndTsRef = useRef<number>(0);
+  const micOpenTsRef = useRef<number>(0);
+  const answerTsRef = useRef<number>(0);
+
   const t = LABELS[language];
+
+  const clearCommandTimers = useCallback(() => {
+    if (buttonDelayTimerRef.current) {
+      clearTimeout(buttonDelayTimerRef.current);
+      buttonDelayTimerRef.current = null;
+    }
+    if (localCommandCancelRef.current) {
+      localCommandCancelRef.current();
+      localCommandCancelRef.current = null;
+    }
+  }, []);
 
   const loadInitialData = useCallback(async () => {
     try {
@@ -92,7 +138,8 @@ function App() {
     if (typeof window !== 'undefined' && window.isSecureContext === false) {
       setSecureContext(false);
     }
-  }, [loadInitialData]);
+    return () => clearCommandTimers();
+  }, [loadInitialData, clearCommandTimers]);
 
   // Clear "isNew" animation after 2 seconds
   useEffect(() => {
@@ -104,54 +151,48 @@ function App() {
 
   const sampleMode = !health?.llm_configured;
 
+  const isMicBlocked = useCallback(
+    () => isSpeakingRef.current || isProcessingRef.current || isTTSSpeaking(),
+    []
+  );
+
+  const safeStartRecording = useCallback(
+    async (opts?: StartRecordingOptions) => {
+      if (isMicBlocked()) return;
+      await startRecordingRef.current(opts);
+    },
+    [isMicBlocked]
+  );
+
   const speakText = useCallback(
-    async (text: string, lang: Language) => {
-      // Keep mic closed while audio plays
+    async (text: string, lang: Language, isFixedPhrase = true) => {
+      // Strictly abort any active SpeechRecognition & keep mic closed while audio plays
+      isSpeakingRef.current = true;
+      lastSpokenPromptRef.current = text;
+      abortActiveSpeechRecognition();
       stopRecordingRef.current();
-      return speak(text, lang, setTtsFallbackNote, {
-        ttsConfigured: Boolean(health?.tts_configured),
-        sampleMode,
-        clipManifest,
-      });
+      if (answerTsRef.current > 0) {
+        logTiming('answer -> next_prompt', answerTsRef.current);
+        answerTsRef.current = 0;
+      }
+      try {
+        const res = await speak(text, lang, setTtsFallbackNote, {
+          ttsConfigured: Boolean(health?.tts_configured),
+          sampleMode,
+          clipManifest,
+          isFixedPhrase,
+          onEnded: () => {
+            speechEndTsRef.current = performance.now();
+          },
+        });
+        speechEndTsRef.current = performance.now();
+        return res;
+      } finally {
+        isSpeakingRef.current = false;
+      }
     },
     [health?.tts_configured, sampleMode, clipManifest]
   );
-
-  // ========== Prompt confirmation for current record ==========
-  const promptRecordConfirmation = useCallback(async (
-    records: ExtractionRecord[],
-    idx: number,
-    langOverride?: Language
-  ) => {
-    const lang = langOverride ?? language;
-    const rec = records[idx];
-    if (!rec) {
-      setCurrentRecords([]);
-      setCurrentRecordIndex(0);
-      setMicState('idle');
-      return;
-    }
-
-    const plausibilityFlags = checkPlausibilityClient(rec);
-    const allUncertain = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags]));
-    const hasUncertain = allUncertain.length > 0;
-
-    // Build Roman display read-back and native-script TTS read-back from extracted fields
-    const formattedReadback = buildReadbackFromRecord(rec, lang);
-    const speakReadback = buildReadbackSpeakText(rec, lang);
-    const prefix = records.length > 1 ? `(${idx + 1}/${records.length}) ` : '';
-    const displayMessage = hasUncertain
-      ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
-      : `${prefix}${formattedReadback}`;
-
-    setSampleAnswerText('');
-    setMicState('speaking');
-    setStatusMessage(displayMessage);
-    await speakText(speakReadback, lang);
-
-    setMicState('confirm');
-    pendingContextRef.current = 'confirm';
-  }, [language, speakText]);
 
   // ========== Save / Advance / Cancel helpers ==========
   const saveRecordRow = useCallback((rec: ExtractionRecord, forcedStatus?: string) => {
@@ -175,6 +216,10 @@ function App() {
     setRows((prev) => [newRow, ...prev]);
   }, [offlineMode, sampleMode]);
 
+  const promptRecordConfirmationRef = useRef<
+    (records: ExtractionRecord[], idx: number, langOverride?: Language) => Promise<void>
+  >(async () => {});
+
   const advanceOrFinishRecords = useCallback(async (
     records: ExtractionRecord[],
     currentIdx: number,
@@ -183,37 +228,200 @@ function App() {
     const nextIdx = currentIdx + 1;
     if (nextIdx < records.length) {
       setCurrentRecordIndex(nextIdx);
-      await promptRecordConfirmation(records, nextIdx, langOverride);
+      await promptRecordConfirmationRef.current(records, nextIdx, langOverride);
     } else {
       setCurrentRecords([]);
       setCurrentRecordIndex(0);
       setFollowupCount(0);
+      setShowButtons(false);
       setMicState('idle');
     }
-  }, [promptRecordConfirmation]);
+  }, []);
 
   const handleSaveAction = useCallback(async () => {
+    clearCommandTimers();
+    setShowButtons(false);
     const rec = currentRecords[currentRecordIndex];
     if (rec) {
       saveRecordRow(rec);
       setStatusMessage(offlineMode ? LABELS[language].savedOffline : LABELS[language].saved);
       setTtsFallbackNote('');
       setSampleAnswerText('');
+      await speakText(getPhraseSpeak(offlineMode ? 'saved_offline' : 'saved', language), language);
       await advanceOrFinishRecords(currentRecords, currentRecordIndex);
     } else {
       setMicState('idle');
     }
-  }, [currentRecords, currentRecordIndex, saveRecordRow, offlineMode, language, advanceOrFinishRecords]);
+  }, [clearCommandTimers, currentRecords, currentRecordIndex, saveRecordRow, offlineMode, language, speakText, advanceOrFinishRecords]);
 
   const handleCancelAction = useCallback(async () => {
+    clearCommandTimers();
+    setShowButtons(false);
     setStatusMessage(LABELS[language].cancelled);
     setTtsFallbackNote('');
     setSampleAnswerText('');
     await advanceOrFinishRecords(currentRecords, currentRecordIndex);
-  }, [language, currentRecords, currentRecordIndex, advanceOrFinishRecords]);
+  }, [clearCommandTimers, language, currentRecords, currentRecordIndex, advanceOrFinishRecords]);
 
-  // Ref to startRecording so handleRecordingComplete can reopen the mic after follow-up TTS
-  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
+  // Apply a recognised command intent (either from local SpeechRecognition or /api/command)
+  const applyCommandIntent = useCallback(async (
+    intent: CommandIntent,
+    context: CommandContext,
+    lang: Language
+  ) => {
+    const lt = LABELS[lang];
+    answerTsRef.current = performance.now();
+    clearCommandTimers();
+
+    if (context === 'consent') {
+      if (intent === 'yes') {
+        setConsentGiven(true);
+        setShowButtons(false);
+        setMicState('idle');
+        setStatusMessage(lt.consentYesFeedback);
+      } else if (intent === 'no') {
+        setConsentGiven(false);
+        setShowButtons(false);
+        setMicState('idle');
+        setStatusMessage(lt.consentNoFeedback);
+      } else {
+        setShowButtons(true);
+        setMicState('consent');
+      }
+      return;
+    }
+
+    // confirm context
+    if (intent === 'save') {
+      await handleSaveAction();
+    } else if (intent === 'change') {
+      setShowButtons(false);
+      setStatusMessage(lt.askChange);
+      await speakText(getPhraseSpeak('ask_change', lang), lang);
+      setEditingRecord(currentRecords[currentRecordIndex] || null);
+      setShowManualModal(true);
+      setMicState('idle');
+    } else if (intent === 'cancel') {
+      await handleCancelAction();
+    } else {
+      setShowButtons(true);
+      setMicState('confirm');
+      setStatusMessage(`${lt.save} / ${lt.change} / ${lt.cancel}`);
+    }
+  }, [clearCommandTimers, handleSaveAction, handleCancelAction, speakText, currentRecords, currentRecordIndex]);
+
+  // Voice-first command listening:
+  // 1) Wait 200ms after TTS ends so speaker audio never clips/triggers mic
+  // 2) Keep touch buttons hidden until 3.5s after TTS finishes (immediately in sample mode)
+  // 3) Run SpeechRecognition first; if nomatch/no-speech/timeout (3.5s), record ~2.5s clip for /api/command
+  const startCommandListening = useCallback(async (context: CommandContext, lang: Language) => {
+    clearCommandTimers();
+    pendingContextRef.current = context;
+
+    if (sampleMode) {
+      setShowButtons(true);
+      setMicState(context);
+      return;
+    }
+
+    setShowButtons(false);
+    buttonDelayTimerRef.current = setTimeout(() => {
+      setShowButtons(true);
+    }, 3500);
+
+    // 250ms post-TTS buffer before opening mic / SpeechRecognition
+    await new Promise((r) => setTimeout(r, 250));
+    if (pendingContextRef.current !== context || isMicBlocked()) return;
+
+    const srAvailable = isSpeechRecognitionAvailable();
+    micOpenTsRef.current = performance.now();
+    logTiming('speech_end -> mic_open', speechEndTsRef.current);
+
+    if (srAvailable) {
+      setMicState('listening');
+      const local = listenForLocalCommand(lang, context, 3500, {
+        lastSpokenPrompt: lastSpokenPromptRef.current || getLastSpokenPrompt(),
+        isBlocked: isMicBlocked,
+      });
+      localCommandCancelRef.current = local.cancel;
+      const localIntent = await local.promise;
+      if (localIntent !== 'other') {
+        logTiming('mic_open -> answer (local)', micOpenTsRef.current);
+        await applyCommandIntent(localIntent, context, lang);
+        return;
+      }
+      // SpeechRecognition fired nomatch / no-speech / 3.5s timeout -> stop & record ~2.5s clip for /api/command
+      local.cancel();
+      if (pendingContextRef.current !== context || isMicBlocked()) return;
+      setShowButtons(true);
+      skipNextCommandClipRef.current = false;
+      setMicState('listening');
+      await safeStartRecording({ silenceMs: 1000, maxDurationMs: 2500 });
+      return;
+    }
+
+    // SpeechRecognition unavailable -> record ~2.5s clip for /api/command
+    skipNextCommandClipRef.current = false;
+    setMicState('listening');
+    await safeStartRecording({ silenceMs: 1000, maxDurationMs: 2500 });
+  }, [clearCommandTimers, sampleMode, applyCommandIntent, isMicBlocked, safeStartRecording]);
+
+  // ========== Prompt confirmation for current record ==========
+  const promptRecordConfirmation = useCallback(async (
+    records: ExtractionRecord[],
+    idx: number,
+    langOverride?: Language
+  ) => {
+    const lang = langOverride ?? language;
+    const rec = records[idx];
+    if (!rec) {
+      setCurrentRecords([]);
+      setCurrentRecordIndex(0);
+      setShowButtons(false);
+      setMicState('idle');
+      return;
+    }
+
+    const plausibilityFlags = checkPlausibilityClient(rec);
+    const allUncertain = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags]));
+    const hasUncertain = allUncertain.length > 0;
+
+    const formattedReadback = buildReadbackFromRecord(rec, lang);
+    const speakReadback = buildReadbackSpeakText(rec, lang);
+    const prefix = records.length > 1 ? `(${idx + 1}/${records.length}) ` : '';
+    const displayMessage = hasUncertain
+      ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
+      : `${prefix}${formattedReadback}`;
+
+    setSampleAnswerText('');
+    pendingContextRef.current = 'confirm';
+    setShowButtons(false);
+    setMicState('speaking');
+    setStatusMessage(displayMessage);
+    await speakText(speakReadback, lang, false);
+
+    await startCommandListening('confirm', lang);
+  }, [language, speakText, startCommandListening]);
+
+  promptRecordConfirmationRef.current = promptRecordConfirmation;
+
+  // Retry 503 and 429 once after 1 s
+  const postExtractWithRetry = useCallback(async (
+    blob: Blob,
+    lang: string,
+    today: string,
+    options?: { expectedField?: string; beneficiaryName?: string }
+  ) => {
+    try {
+      return await postExtract(blob, lang, today, options);
+    } catch (err: unknown) {
+      if (err instanceof APIError && (err.status === 503 || err.status === 429)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        return await postExtract(blob, lang, today, options);
+      }
+      throw err;
+    }
+  }, []);
 
   // ========== Audio recording handler ==========
   const handleRecordingComplete = useCallback(async (blob: Blob) => {
@@ -221,67 +429,182 @@ function App() {
     const today = new Date().toISOString().split('T')[0];
     const lt = LABELS[language];
 
-    if (context === 'consent') {
+    if (context === 'consent' || context === 'confirm') {
+      if (skipNextCommandClipRef.current) {
+        skipNextCommandClipRef.current = false;
+        return;
+      }
+      isProcessingRef.current = true;
+      abortActiveSpeechRecognition();
+      stopRecordingRef.current();
       setMicState('thinking');
       try {
-        const result = await postCommand(blob, language, 'consent');
-        if (result.intent === 'yes') {
-          setConsentGiven(true);
-          setMicState('idle');
-          setStatusMessage(lt.consentYesFeedback);
-        } else {
-          setMicState('idle');
-          setStatusMessage(lt.consentNoFeedback);
-        }
+        const result = await postCommand(blob, language, context);
+        isProcessingRef.current = false;
+        logTiming('mic_open -> answer (server)', micOpenTsRef.current);
+        await applyCommandIntent(result.intent, context, language);
       } catch (err: unknown) {
+        isProcessingRef.current = false;
         if (err instanceof Error && err.message === 'ACCESS_CODE_REQUIRED') {
           setNeedsAccessCode(true);
         }
-        setMicState('error');
-        setStatusMessage(lt.networkQueued);
+        // On /api/command failure: show buttons at once, never queue a command
+        clearCommandTimers();
+        setShowButtons(true);
+        setMicState(context);
       }
       return;
     }
 
-    if (context === 'confirm') {
-      setMicState('thinking');
-      try {
-        const result = await postCommand(blob, language, 'confirm');
-        if (result.intent === 'save') {
-          await handleSaveAction();
-        } else if (result.intent === 'change') {
-          setStatusMessage(lt.askChange);
-          await speakText(getPhraseSpeak('ask_change', language), language);
-          setEditingRecord(currentRecords[currentRecordIndex] || null);
-          setShowManualModal(true);
-          setMicState('idle');
-        } else if (result.intent === 'cancel') {
-          await handleCancelAction();
-        } else {
-          setMicState('confirm');
-          setStatusMessage(`${lt.save} / ${lt.change} / ${lt.cancel}`);
-        }
-      } catch {
-        setMicState('error');
-        setStatusMessage(lt.networkQueued);
-      }
-      return;
-    }
-
-    // Extract or followup
+    // Extract, followup, or update_clarify
+    logTiming('mic_open -> answer (note)', micOpenTsRef.current);
+    answerTsRef.current = performance.now();
+    isProcessingRef.current = true;
+    abortActiveSpeechRecognition();
+    stopRecordingRef.current();
     setMicState('thinking');
     setStatusMessage(lt.processing);
+    setHasPendingRetry(false);
+
+    const getUpdateClarifyPrompt = (lang: Language) =>
+      lang === 'benglish'
+        ? {
+            display: 'Kon beneficiary-r row update korte hobe ar ki bodlate hobe?',
+            speak: 'কোন বেনিফিশিয়ারির রো আপডেট করতে হবে আর কী বদলাতে হবে?',
+          }
+        : {
+            display: 'Kis beneficiary ki row update karni hai aur kya badalna hai?',
+            speak: 'Kis beneficiary ki row update karni hai aur kya badalna hai?',
+          };
+
+    const getNotFoundPrompt = (lang: Language) =>
+      lang === 'benglish'
+        ? {
+            display: 'Ei naamer kono entry paoa jayni',
+            speak: 'এই নামের কোনো এন্ট্রি পাওয়া যায়নি',
+          }
+        : {
+            display: 'Is naam ki koi entry nahi mili',
+            speak: 'Is naam ki koi entry nahi mili',
+          };
 
     try {
-      const response: ExtractAPIResponse = await postExtract(blob, language, today);
+      if (context === 'update_clarify') {
+        let response: ExtractAPIResponse;
+        try {
+          response = await postExtractWithRetry(blob, language, today);
+        } finally {
+          isProcessingRef.current = false;
+        }
+        pendingRetryBlobRef.current = null;
+
+        const detectedLang = response.detected_language;
+        const effectiveLang: Language =
+          detectedLang === 'benglish' || detectedLang === 'hinglish' ? detectedLang : language;
+        if (effectiveLang !== language) {
+          setLanguage(effectiveLang);
+        }
+        const effLt = LABELS[effectiveLang];
+
+        if (response.records.length === 0) {
+          pendingUpdatePatchRef.current = null;
+          setMicState('speaking');
+          setStatusMessage(effLt.retryAudio);
+          await speakText(getPhraseSpeak('retry_audio', effectiveLang), effectiveLang);
+          setMicState('idle');
+          return;
+        }
+
+        const mergedPatch = mergeUpdateRecords(pendingUpdatePatchRef.current, response.records[0]);
+        if (!mergedPatch.beneficiary_name?.trim()) {
+          pendingUpdatePatchRef.current = mergedPatch;
+          const clarify = getUpdateClarifyPrompt(effectiveLang);
+          pendingContextRef.current = 'update_clarify';
+          setMicState('speaking');
+          setStatusMessage(clarify.display);
+          await speakText(clarify.speak, effectiveLang, false);
+          await new Promise((r) => setTimeout(r, 250));
+          if (isMicBlocked()) return;
+          setMicState('listening');
+          setStatusMessage(effLt.answerPrompt);
+          await safeStartRecording({ silenceMs: 2000, maxDurationMs: 30000 });
+          return;
+        }
+
+        const targetIdx = findRowIndexByName(rows, mergedPatch.beneficiary_name);
+        pendingUpdatePatchRef.current = null;
+        if (targetIdx === -1) {
+          const notFound = getNotFoundPrompt(effectiveLang);
+          setMicState('speaking');
+          setStatusMessage(notFound.display);
+          await speakText(notFound.speak, effectiveLang, false);
+          setMicState('idle');
+          return;
+        }
+
+        setRows((prev) =>
+          prev.map((r, idx) => (idx === targetIdx ? applyRecordUpdateToRow(r, mergedPatch) : r))
+        );
+        setMicState('speaking');
+        setStatusMessage(effLt.saved);
+        await speakText(getPhraseSpeak('saved', effectiveLang), effectiveLang);
+        setMicState('idle');
+        return;
+      }
 
       if (context === 'followup') {
         const currentRec = currentRecords[currentRecordIndex];
-        const merged = mergeLiveFollowupRecord(
-          currentRec,
-          response.records[0],
-          pendingFollowupFieldRef.current
-        );
+        const expectedField = pendingFollowupFieldRef.current;
+        let response: ExtractAPIResponse;
+        try {
+          response = await postExtractWithRetry(blob, language, today, {
+            expectedField,
+            beneficiaryName: currentRec?.beneficiary_name || '',
+          });
+        } finally {
+          isProcessingRef.current = false;
+        }
+        pendingRetryBlobRef.current = null;
+
+        const extractedVal =
+          response.field === expectedField
+            ? response.value
+            : (response.records?.[0]?.[expectedField as keyof ExtractionRecord] as string | number | null | undefined);
+
+        if (extractedVal === null || extractedVal === undefined || extractedVal === '') {
+          // Answer could not be parsed: ask same question once more, then save as Incomplete
+          if (sameFieldRetryRef.current < 1) {
+            sameFieldRetryRef.current += 1;
+            const question = getFollowupQuestion(expectedField, language);
+            setMicState('speaking');
+            setStatusMessage(question);
+            await speakText(getFollowupSpeak(expectedField, language), language);
+            await new Promise((r) => setTimeout(r, 250));
+            if (isMicBlocked()) return;
+            pendingContextRef.current = 'followup';
+            micOpenTsRef.current = performance.now();
+            logTiming('speech_end -> mic_open', speechEndTsRef.current);
+            setMicState('listening');
+            setStatusMessage(lt.answerPrompt);
+            await safeStartRecording({ silenceMs: 2000, maxDurationMs: 30000 });
+            return;
+          }
+
+          sameFieldRetryRef.current = 0;
+          const highlightedRec: ExtractionRecord = {
+            ...currentRec,
+            uncertain_fields: Array.from(new Set([...(currentRec.uncertain_fields || []), expectedField])),
+          };
+          saveRecordRow(highlightedRec, offlineMode ? 'Pending sync' : 'Incomplete');
+          setCurrentRecords([]);
+          setFollowupCount(0);
+          setMicState('idle');
+          setStatusMessage(lt.incompleteSaved);
+          return;
+        }
+
+        sameFieldRetryRef.current = 0;
+        const merged = mergeSingleFieldValue(currentRec, expectedField, extractedVal);
         const updatedRecords = currentRecords.map((r, i) => (i === currentRecordIndex ? merged : r));
         setCurrentRecords(updatedRecords);
 
@@ -293,15 +616,23 @@ function App() {
           setMicState('speaking');
           setStatusMessage(question);
           await speakText(getFollowupSpeak(nextMissing, language), language);
+          await new Promise((r) => setTimeout(r, 250));
+          if (isMicBlocked()) return;
           pendingContextRef.current = 'followup';
+          micOpenTsRef.current = performance.now();
+          logTiming('speech_end -> mic_open', speechEndTsRef.current);
           setMicState('listening');
           setStatusMessage(lt.answerPrompt);
-          await startRecordingRef.current();
+          await safeStartRecording({ silenceMs: 2000, maxDurationMs: 30000 });
           return;
         }
 
         if (nextMissing && followupCount >= 2) {
-          saveRecordRow(merged, offlineMode ? 'Pending sync' : 'Incomplete');
+          const highlightedRec: ExtractionRecord = {
+            ...merged,
+            uncertain_fields: Array.from(new Set([...(merged.uncertain_fields || []), nextMissing])),
+          };
+          saveRecordRow(highlightedRec, offlineMode ? 'Pending sync' : 'Incomplete');
           setCurrentRecords([]);
           setFollowupCount(0);
           setMicState('idle');
@@ -313,25 +644,104 @@ function App() {
         return;
       }
 
+      let response: ExtractAPIResponse;
+      try {
+        response = await postExtractWithRetry(blob, language, today);
+      } finally {
+        isProcessingRef.current = false;
+      }
+      pendingRetryBlobRef.current = null;
+
+      // Auto-switch between Hinglish and Benglish based on detected spoken language
+      const detectedLang = response.detected_language;
+      const effectiveLang: Language =
+        detectedLang === 'benglish' || detectedLang === 'hinglish' ? detectedLang : language;
+      if (effectiveLang !== language) {
+        setLanguage(effectiveLang);
+      }
+      const effLt = LABELS[effectiveLang];
+
       if (response.records.length === 0) {
         const nextRetry = emptyRetryCount + 1;
         if (nextRetry <= 2) {
           setEmptyRetryCount(nextRetry);
           setMicState('speaking');
-          setStatusMessage(lt.retryAudio);
-          await speakText(getPhraseSpeak('retry_audio', language), language);
+          setStatusMessage(effLt.retryAudio);
+          await speakText(getPhraseSpeak('retry_audio', effectiveLang), effectiveLang);
           setMicState('idle');
         } else {
           setEmptyRetryCount(0);
           setMicState('idle');
           setEditingRecord(null);
           setShowManualModal(true);
-          setStatusMessage(lt.typeInRegister);
+          setStatusMessage(effLt.typeInRegister);
         }
         return;
       }
 
       setEmptyRetryCount(0);
+
+      // Spoken row updates (only when is_update is true)
+      const firstRec = response.records[0];
+      const isRowUpdate =
+        response.records.length === 1 &&
+        Boolean(firstRec.is_update) &&
+        rows.length > 0;
+
+      if (isRowUpdate) {
+        const hasNamedTarget = Boolean(firstRec.beneficiary_name?.trim());
+        if (hasNamedTarget) {
+          const targetIdx = findRowIndexByName(rows, firstRec.beneficiary_name!);
+          if (targetIdx === -1) {
+            const notFound = getNotFoundPrompt(effectiveLang);
+            setMicState('speaking');
+            setStatusMessage(notFound.display);
+            await speakText(notFound.speak, effectiveLang, false);
+            setMicState('idle');
+            return;
+          }
+          setRows((prev) =>
+            prev.map((r, idx) => (idx === targetIdx ? applyRecordUpdateToRow(r, firstRec) : r))
+          );
+          setMicState('speaking');
+          setStatusMessage(effLt.saved);
+          await speakText(getPhraseSpeak('saved', effectiveLang), effectiveLang);
+          setMicState('idle');
+          return;
+        }
+
+        // Check if target_hint points to a row whose name is empty
+        const hintIdx = findTargetRowIndex(rows, firstRec);
+        const targetHasEmptyName =
+          hintIdx !== -1 &&
+          Boolean(firstRec.target_hint?.trim()) &&
+          (!rows[hintIdx].name || rows[hintIdx].name === '-');
+
+        if (targetHasEmptyName) {
+          setRows((prev) =>
+            prev.map((r, idx) => (idx === hintIdx ? applyRecordUpdateToRow(r, firstRec) : r))
+          );
+          setMicState('speaking');
+          setStatusMessage(effLt.saved);
+          await speakText(getPhraseSpeak('saved', effectiveLang), effectiveLang);
+          setMicState('idle');
+          return;
+        }
+
+        // Missing target beneficiary_name -> store partial patch & ask user which row to update
+        pendingUpdatePatchRef.current = firstRec;
+        const clarify = getUpdateClarifyPrompt(effectiveLang);
+        pendingContextRef.current = 'update_clarify';
+        setMicState('speaking');
+        setStatusMessage(clarify.display);
+        await speakText(clarify.speak, effectiveLang, false);
+        await new Promise((r) => setTimeout(r, 250));
+        if (isMicBlocked()) return;
+        setMicState('listening');
+        setStatusMessage(effLt.answerPrompt);
+        await safeStartRecording({ silenceMs: 2000, maxDurationMs: 30000 });
+        return;
+      }
 
       const flaggedRecords = response.records.map((rec, idx) => {
         const pFlags = response.plausibility_flags?.[String(idx)] || [];
@@ -343,37 +753,51 @@ function App() {
 
       setCurrentRecords(flaggedRecords);
       setCurrentRecordIndex(0);
+      sameFieldRetryRef.current = 0;
 
       const missingField = firstMissingField(flaggedRecords[0]);
       if (missingField) {
-        const question = getFollowupQuestion(missingField, language);
+        const question = getFollowupQuestion(missingField, effectiveLang);
         setFollowupCount(1);
         pendingFollowupFieldRef.current = missingField;
         setMicState('speaking');
         setStatusMessage(question);
-        await speakText(getFollowupSpeak(missingField, language), language);
-        // Auto-reopen mic and wait for the answer
+        await speakText(getFollowupSpeak(missingField, effectiveLang), effectiveLang);
+        await new Promise((r) => setTimeout(r, 250));
+        if (isMicBlocked()) return;
         pendingContextRef.current = 'followup';
+        micOpenTsRef.current = performance.now();
+        logTiming('speech_end -> mic_open', speechEndTsRef.current);
         setMicState('listening');
-        setStatusMessage(lt.answerPrompt);
-        await startRecordingRef.current();
+        setStatusMessage(effLt.answerPrompt);
+        await safeStartRecording({ silenceMs: 2000, maxDurationMs: 30000 });
         return;
       }
 
-      await promptRecordConfirmation(flaggedRecords, 0);
+      await promptRecordConfirmation(flaggedRecords, 0, effectiveLang);
     } catch (err: unknown) {
+      isProcessingRef.current = false;
       if (err instanceof Error && err.message === 'ACCESS_CODE_REQUIRED') {
         setNeedsAccessCode(true);
         setMicState('idle');
         return;
       }
+      pendingRetryBlobRef.current = blob;
+      setHasPendingRetry(true);
       setMicState('error');
-      setStatusMessage(lt.networkQueued);
+      if (err instanceof APIError && err.isNetworkError) {
+        setStatusMessage(lt.networkQueued);
+      } else if (err instanceof APIError && (err.status === 503 || err.status === 429)) {
+        setStatusMessage(lt.serviceBusy);
+      } else {
+        setStatusMessage(lt.serviceBusy);
+      }
     }
   }, [
-    language, emptyRetryCount, followupCount, offlineMode,
-    currentRecords, currentRecordIndex, handleSaveAction, handleCancelAction,
-    promptRecordConfirmation, saveRecordRow,
+    language, emptyRetryCount, followupCount, offlineMode, rows,
+    currentRecords, currentRecordIndex, applyCommandIntent, clearCommandTimers,
+    postExtractWithRetry, promptRecordConfirmation, saveRecordRow, speakText,
+    isMicBlocked, safeStartRecording,
   ]);
 
   const { startRecording, stopRecording, error: recError, permissionDenied } = useAudioRecorder(handleRecordingComplete);
@@ -395,58 +819,74 @@ function App() {
       setShowSampleMenu(true);
       return;
     }
+    if (isMicBlocked()) {
+      return;
+    }
 
     if (micState === 'idle') {
       if (!consentGiven) {
-        setMicState('consent');
+        pendingContextRef.current = 'consent';
+        setShowButtons(false);
+        setMicState('speaking');
         setStatusMessage(t.consentPrompt);
         speakText(getPhraseSpeak('consent', language), language).then(() => {
-          pendingContextRef.current = 'consent';
-          startRecording();
-          setMicState('listening');
+          void startCommandListening('consent', language);
         });
       } else {
         pendingContextRef.current = 'extract';
         setFollowupCount(0);
-        startRecording();
+        micOpenTsRef.current = performance.now();
+        startRecording({ silenceMs: 2000, maxDurationMs: 30000 });
         setMicState('listening');
         setStatusMessage(t.speakPrompt);
       }
     } else if (micState === 'followup') {
       pendingContextRef.current = 'followup';
-      startRecording();
+      micOpenTsRef.current = performance.now();
+      startRecording({ silenceMs: 2000, maxDurationMs: 30000 });
       setMicState('listening');
-    } else if (micState === 'confirm') {
-      pendingContextRef.current = 'confirm';
-      startRecording();
-      setMicState('listening');
+    } else if (micState === 'confirm' || micState === 'consent') {
+      void startCommandListening(micState, language);
     } else if (micState === 'listening') {
       stopRecording();
     } else if (micState === 'error') {
-      setMicState('idle');
-      setStatusMessage('');
-      setTtsFallbackNote('');
-      setSampleAnswerText('');
+      if (pendingRetryBlobRef.current) {
+        const retryBlob = pendingRetryBlobRef.current;
+        void handleRecordingComplete(retryBlob);
+      } else {
+        setMicState('idle');
+        setStatusMessage('');
+        setTtsFallbackNote('');
+        setSampleAnswerText('');
+      }
     }
-  }, [micState, sampleMode, consentGiven, t, language, startRecording, stopRecording]);
+  }, [
+    micState, sampleMode, consentGiven, t, language,
+    speakText, startCommandListening, startRecording, stopRecording, handleRecordingComplete,
+  ]);
 
   // ========== On-screen button handler ==========
   const handleButtonAction = useCallback(async (action: 'yes' | 'no' | 'save' | 'change' | 'cancel') => {
     cancelSpeech();
+    clearCommandTimers();
+    skipNextCommandClipRef.current = true;
     stopRecording();
     const lt = LABELS[language];
 
     if (action === 'yes') {
       setConsentGiven(true);
+      setShowButtons(false);
       setMicState('idle');
       setStatusMessage(lt.consentYesFeedback);
     } else if (action === 'no') {
       setConsentGiven(false);
+      setShowButtons(false);
       setMicState('idle');
       setStatusMessage(lt.consentNoFeedback);
     } else if (action === 'save') {
       await handleSaveAction();
     } else if (action === 'change') {
+      setShowButtons(false);
       setStatusMessage(lt.askChange);
       await speakText(getPhraseSpeak('ask_change', language), language);
       setEditingRecord(currentRecords[currentRecordIndex] || null);
@@ -455,7 +895,7 @@ function App() {
     } else if (action === 'cancel') {
       await handleCancelAction();
     }
-  }, [language, handleSaveAction, handleCancelAction, stopRecording, currentRecords, currentRecordIndex]);
+  }, [language, clearCommandTimers, handleSaveAction, handleCancelAction, stopRecording, currentRecords, currentRecordIndex, speakText]);
 
   // ========== Sample selection handler (with relative dates & scripted follow-ups) ==========
   const handleSampleSelect = useCallback(async (rawSample: Sample) => {
@@ -466,6 +906,7 @@ function App() {
     setLanguage(sampleLang);
     const lt = LABELS[sampleLang];
     setShowSampleMenu(false);
+    setShowButtons(false);
     setSampleAnswerText('');
     setMicState('thinking');
     setStatusMessage(lt.processing);
@@ -483,7 +924,6 @@ function App() {
       return;
     }
 
-    // Run scripted follow-ups for missing required fields (up to 2) BEFORE read-back
     const updatedRecords = [...records];
     let rec = updatedRecords[0];
     let asked = 0;
@@ -513,7 +953,7 @@ function App() {
     setCurrentRecords(updatedRecords);
     setCurrentRecordIndex(0);
     await promptRecordConfirmation(updatedRecords, 0, sampleLang);
-  }, [promptRecordConfirmation]);
+  }, [promptRecordConfirmation, speakText]);
 
   // ========== Offline toggle handler ==========
   const handleToggleOffline = useCallback(() => {
@@ -602,8 +1042,19 @@ function App() {
   };
 
   const buttonMode = (): 'consent' | 'confirm' | 'hidden' => {
-    if (micState === 'consent') return 'consent';
-    if (micState === 'confirm') return 'confirm';
+    if (!showButtons) return 'hidden';
+    if (
+      micState === 'consent' ||
+      (pendingContextRef.current === 'consent' && (micState === 'speaking' || micState === 'listening'))
+    ) {
+      return 'consent';
+    }
+    if (
+      micState === 'confirm' ||
+      (pendingContextRef.current === 'confirm' && (micState === 'speaking' || micState === 'listening'))
+    ) {
+      return 'confirm';
+    }
     return 'hidden';
   };
 
@@ -683,7 +1134,7 @@ function App() {
         <RegisterTable rows={rows} language={language} />
       </main>
 
-      {/* Bottom area ABOVE floating mic: read-back card, then row of equal-width buttons */}
+      {/* Bottom area ABOVE floating mic */}
       <div
         data-testid="bottom-action-dock"
         className="fixed bottom-28 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-4 flex flex-col items-center gap-2 pointer-events-none"
@@ -695,6 +1146,19 @@ function App() {
             fallbackNote={ttsFallbackNote}
             sampleAnswer={sampleAnswerText}
           />
+        )}
+
+        {hasPendingRetry && micState === 'error' && (
+          <button
+            type="button"
+            onClick={() => {
+              const b = pendingRetryBlobRef.current;
+              if (b) void handleRecordingComplete(b);
+            }}
+            className="pointer-events-auto px-4 py-1.5 rounded-full bg-amber-600 text-white text-xs font-medium shadow hover:bg-amber-700"
+          >
+            {t.retryLabel}
+          </button>
         )}
 
         {recError && !permissionDenied && (

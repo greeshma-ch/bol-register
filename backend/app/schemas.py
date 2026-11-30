@@ -39,8 +39,11 @@ class ExtractionRecord(BaseModel):
     next_visit_date: Optional[str] = None
     uncertain_fields: list[str] = Field(default_factory=list)
     readback_text: str = ""
+    is_update: bool = False
+    target_hint: Optional[str] = None
+    corrected_name: Optional[str] = None
 
-    @field_validator("beneficiary_name", mode="before")
+    @field_validator("beneficiary_name", "corrected_name", mode="before")
     @classmethod
     def sanitize_name(cls, v):
         if v is not None:
@@ -163,6 +166,7 @@ class ExtractAPIResponse(BaseModel):
     missing: list[MissingFieldInfo] = Field(default_factory=list)
     followup: Optional[str] = None
     plausibility_flags: dict[int, list[str]] = Field(default_factory=dict)
+    detected_language: Optional[str] = None
 
 
 # --- Helpers ---

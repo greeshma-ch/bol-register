@@ -5,16 +5,46 @@ import { LABELS } from '../state/i18n';
 export interface TTSResult {
   usedFallback: boolean;
   spokenText: string;
-  source?: 'clip' | 'server' | 'browser';
+  source?: 'clip' | 'server' | 'cache' | 'browser';
 }
 
 export interface SpeakOptions {
   ttsConfigured?: boolean;
   sampleMode?: boolean;
   clipManifest?: Record<string, string>;
+  /** Fixed phrases play clip -> server/browser; kept for backwards compatibility. */
+  isFixedPhrase?: boolean;
+  onEnded?: () => void;
 }
 
 let activeAudio: HTMLAudioElement | null = null;
+let speakingActive = false;
+let lastSpokenPromptText = '';
+const MAX_READBACK_CACHE = 32;
+const readbackAudioCache = new Map<string, Blob>();
+
+export function isTTSSpeaking(): boolean {
+  return speakingActive;
+}
+
+export function getLastSpokenPrompt(): string {
+  return lastSpokenPromptText;
+}
+
+export function clearFrontendTTSCache(): void {
+  readbackAudioCache.clear();
+}
+
+function cacheReadbackBlob(key: string, blob: Blob): void {
+  if (readbackAudioCache.has(key)) {
+    readbackAudioCache.delete(key);
+  }
+  readbackAudioCache.set(key, blob);
+  if (readbackAudioCache.size > MAX_READBACK_CACHE) {
+    const oldest = readbackAudioCache.keys().next().value;
+    if (oldest !== undefined) readbackAudioCache.delete(oldest);
+  }
+}
 
 function playAudioUrl(url: string, revokeAfter = false): Promise<boolean> {
   return new Promise((resolve) => {
@@ -57,7 +87,7 @@ function playAudioUrl(url: string, revokeAfter = false): Promise<boolean> {
 /**
  * Speak native-script text with priority:
  * 1. Pre-generated clip (/audio/...) if present in clipManifest
- * 2. Server TTS (POST /api/tts) if ttsConfigured
+ * 2. Server TTS (POST /api/tts) whenever not in Sample Mode, cached in memory
  * 3. Browser speechSynthesis (hi-IN / bn-IN)
  */
 export async function speak(
@@ -66,30 +96,51 @@ export async function speak(
   onFallbackNote?: (note: string) => void,
   options?: SpeakOptions
 ): Promise<TTSResult> {
+  const cacheKey = `${language}:${speakText}`;
+  speakingActive = true;
+  lastSpokenPromptText = speakText;
+
+  const finishResult = (res: TTSResult): TTSResult => {
+    speakingActive = false;
+    options?.onEnded?.();
+    return res;
+  };
+
   // 1. Pre-generated clip first
   if (options?.clipManifest) {
-    const clipUrl = options.clipManifest[`${language}:${speakText}`];
+    const clipUrl = options.clipManifest[cacheKey];
     if (clipUrl) {
       const played = await playAudioUrl(clipUrl, false);
       if (played) {
         onFallbackNote?.('');
-        return { usedFallback: false, spokenText: speakText, source: 'clip' };
+        return finishResult({ usedFallback: false, spokenText: speakText, source: 'clip' });
       }
     }
   }
 
-  // 2. Server TTS second (if configured)
-  if (options?.ttsConfigured) {
+  // 2. Always attempt Server TTS when not in Sample Mode, cached in memory
+  if (!options?.sampleMode) {
+    const cachedBlob = readbackAudioCache.get(cacheKey);
+    if (cachedBlob) {
+      const url = URL.createObjectURL(cachedBlob);
+      const played = await playAudioUrl(url, true);
+      if (played) {
+        onFallbackNote?.('');
+        return finishResult({ usedFallback: false, spokenText: speakText, source: 'cache' });
+      }
+    }
+
     try {
       const blob = await postTTS(speakText, language);
+      cacheReadbackBlob(cacheKey, blob);
       const url = URL.createObjectURL(blob);
       const played = await playAudioUrl(url, true);
       if (played) {
         onFallbackNote?.('');
-        return { usedFallback: false, spokenText: speakText, source: 'server' };
+        return finishResult({ usedFallback: false, spokenText: speakText, source: 'server' });
       }
-    } catch {
-      // Fall through to browser TTS
+    } catch (err) {
+      console.error('[TTS] /api/tts failed, falling back to browser speech:', err);
     }
   }
 
@@ -100,7 +151,7 @@ export async function speak(
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       onFallbackNote?.(LABELS[language].noVoiceNote);
-      resolve({ usedFallback: true, spokenText: speakText, source: 'browser' });
+      resolve(finishResult({ usedFallback: true, spokenText: speakText, source: 'browser' }));
       return;
     }
 
@@ -123,16 +174,16 @@ export async function speak(
 
     const timeout = setTimeout(() => {
       window.speechSynthesis.cancel();
-      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
+      resolve(finishResult({ usedFallback, spokenText: speakText, source: 'browser' }));
     }, 10000);
 
     utterance.onend = () => {
       clearTimeout(timeout);
-      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
+      resolve(finishResult({ usedFallback, spokenText: speakText, source: 'browser' }));
     };
     utterance.onerror = () => {
       clearTimeout(timeout);
-      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
+      resolve(finishResult({ usedFallback, spokenText: speakText, source: 'browser' }));
     };
 
     if (import.meta.env.DEV) {
@@ -145,6 +196,7 @@ export async function speak(
 
 /** Cancel any ongoing speech or audio playback */
 export function cancelSpeech(): void {
+  speakingActive = false;
   if (activeAudio) {
     activeAudio.pause();
     activeAudio = null;

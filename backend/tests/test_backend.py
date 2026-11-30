@@ -608,6 +608,241 @@ class TestMockedExtraction:
         )
         assert resp.status_code == 503
 
+    def test_extract_expected_field_returns_only_single_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_THINKING", "")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"weight_kg": 64.0})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "weight_kg",
+                    "beneficiary_name": "Meena Kumari",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": 64.0}
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert getattr(call_cfg, "thinking_config", None) is None
+        assert "Meena Kumari" in call_cfg.system_instruction
+        assert "Ignore names" in call_cfg.system_instruction
+
+    def test_extract_expected_field_handles_unparseable_output_safely(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        bad_resp = MagicMock()
+        bad_resp.text = json.dumps({"weight_kg": "unclear"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = bad_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "expected_field": "weight_kg"},
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": None}
+
+    def test_extract_expected_field_passes_today_and_rejects_invalid_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        today_str = date.today().isoformat()
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"next_visit_date": today_str})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "today": today_str,
+                    "expected_field": "next_visit_date",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "next_visit_date", "value": today_str}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert today_str in call_kwargs["config"].system_instruction
+        assert today_str in call_kwargs["contents"][1]
+
+        bad_field_resp = client.post(
+            "/api/extract",
+            files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+            data={"language": "hinglish", "expected_field": "nonexistent_field"},
+        )
+        assert bad_field_resp.status_code == 422
+
+    def test_extract_returns_detected_language_and_update_patch(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "benglish",
+            "records": [{
+                "beneficiary_name": None,
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": ["fever"],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "review",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("upd.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["detected_language"] == "benglish"
+        assert data["records"][0]["is_update"] is True
+        assert data["records"][0]["target_hint"] == "review"
+        # Update patches must not generate missing-field follow-up questions
+        assert data["missing"] == []
+        assert data["followup"] is None
+
+    def test_system_prompt_includes_benglish_glossary(self):
+        from backend.app.extraction import SYSTEM_PROMPT
+        for term in ("gorbhoboti", "shishu", "bori", "ojon", "bochhor", "chhoy", "bish", "trish"):
+            assert term in SYSTEM_PROMPT
+
+    def test_extract_expected_field_beneficiary_name(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"beneficiary_name": "Sunita Devi"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("name.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "beneficiary_name",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "beneficiary_name", "value": "Sunita Devi"}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert "Ignore names" not in call_kwargs["config"].system_instruction
+        assert "beneficiary_name" in call_kwargs["config"].system_instruction
+
+    def test_extract_update_corrected_name_schema(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Meenu",
+                "corrected_name": "Meena",
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "Meenu",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("rename.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        rec = resp.json()["records"][0]
+        assert rec["is_update"] is True
+        assert rec["beneficiary_name"] == "Meenu"
+        assert rec["corrected_name"] == "Meena"
+
+    def test_tts_env_aliases_and_outbound_logging(self, client, monkeypatch, caplog):
+        import logging
+        from pydantic import SecretStr
+        from backend.app.config import _first_env, settings
+        from backend.app.tts import clear_tts_cache
+
+        monkeypatch.delenv("GNANI_API_KEY", raising=False)
+        monkeypatch.setenv("TTS_API_KEY", "alias-key")
+        monkeypatch.delenv("GNANI_TTS_URL", raising=False)
+        monkeypatch.setenv("TTS_URL", "https://tts.example.com/v1/tts")
+        assert _first_env("GNANI_API_KEY", "GNANI_TTS_API_KEY", "TTS_API_KEY") == "alias-key"
+        assert _first_env("GNANI_TTS_URL", "TTS_URL") == "https://tts.example.com/v1/tts"
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("alias-key"))
+        monkeypatch.setattr(settings, "GNANI_TTS_URL", "https://tts.example.com/v1/tts")
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"content-type": "audio/mpeg"}
+        mock_resp.content = b"ID3-mock-mp3"
+        mock_resp.raise_for_status = MagicMock()
+
+        async def mock_post(*args, **kwargs):
+            return mock_resp
+
+        with caplog.at_level(logging.INFO, logger="backend.app.tts"):
+            with patch("httpx.AsyncClient.post", side_effect=mock_post):
+                resp = client.post("/api/tts", json={"text": "ঠিক আছে?", "language": "benglish"})
+        assert resp.status_code == 200
+        assert "Calling Gnani TTS url=https://tts.example.com/v1/tts lang=bn-IN" in caplog.text
+
     def test_command_returns_503_without_key(self, client):
         wav_data = _make_valid_wav()
         resp = client.post(
@@ -616,6 +851,241 @@ class TestMockedExtraction:
             data={"language": "hinglish", "context": "consent"},
         )
         assert resp.status_code == 503
+
+    def test_extract_expected_field_returns_only_single_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_THINKING", "")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"weight_kg": 64.0})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "weight_kg",
+                    "beneficiary_name": "Meena Kumari",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": 64.0}
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert getattr(call_cfg, "thinking_config", None) is None
+        assert "Meena Kumari" in call_cfg.system_instruction
+        assert "Ignore names" in call_cfg.system_instruction
+
+    def test_extract_expected_field_handles_unparseable_output_safely(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        bad_resp = MagicMock()
+        bad_resp.text = json.dumps({"weight_kg": "unclear"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = bad_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "expected_field": "weight_kg"},
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": None}
+
+    def test_extract_expected_field_passes_today_and_rejects_invalid_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        today_str = date.today().isoformat()
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"next_visit_date": today_str})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "today": today_str,
+                    "expected_field": "next_visit_date",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "next_visit_date", "value": today_str}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert today_str in call_kwargs["config"].system_instruction
+        assert today_str in call_kwargs["contents"][1]
+
+        bad_field_resp = client.post(
+            "/api/extract",
+            files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+            data={"language": "hinglish", "expected_field": "nonexistent_field"},
+        )
+        assert bad_field_resp.status_code == 422
+
+    def test_extract_returns_detected_language_and_update_patch(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "benglish",
+            "records": [{
+                "beneficiary_name": None,
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": ["fever"],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "review",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("upd.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["detected_language"] == "benglish"
+        assert data["records"][0]["is_update"] is True
+        assert data["records"][0]["target_hint"] == "review"
+        # Update patches must not generate missing-field follow-up questions
+        assert data["missing"] == []
+        assert data["followup"] is None
+
+    def test_system_prompt_includes_benglish_glossary(self):
+        from backend.app.extraction import SYSTEM_PROMPT
+        for term in ("gorbhoboti", "shishu", "bori", "ojon", "bochhor", "chhoy", "bish", "trish"):
+            assert term in SYSTEM_PROMPT
+
+    def test_extract_expected_field_beneficiary_name(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"beneficiary_name": "Sunita Devi"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("name.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "beneficiary_name",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "beneficiary_name", "value": "Sunita Devi"}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert "Ignore names" not in call_kwargs["config"].system_instruction
+        assert "beneficiary_name" in call_kwargs["config"].system_instruction
+
+    def test_extract_update_corrected_name_schema(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Meenu",
+                "corrected_name": "Meena",
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "Meenu",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("rename.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        rec = resp.json()["records"][0]
+        assert rec["is_update"] is True
+        assert rec["beneficiary_name"] == "Meenu"
+        assert rec["corrected_name"] == "Meena"
+
+    def test_tts_env_aliases_and_outbound_logging(self, client, monkeypatch, caplog):
+        import logging
+        from pydantic import SecretStr
+        from backend.app.config import _first_env, settings
+        from backend.app.tts import clear_tts_cache
+
+        monkeypatch.delenv("GNANI_API_KEY", raising=False)
+        monkeypatch.setenv("TTS_API_KEY", "alias-key")
+        monkeypatch.delenv("GNANI_TTS_URL", raising=False)
+        monkeypatch.setenv("TTS_URL", "https://tts.example.com/v1/tts")
+        assert _first_env("GNANI_API_KEY", "GNANI_TTS_API_KEY", "TTS_API_KEY") == "alias-key"
+        assert _first_env("GNANI_TTS_URL", "TTS_URL") == "https://tts.example.com/v1/tts"
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("alias-key"))
+        monkeypatch.setattr(settings, "GNANI_TTS_URL", "https://tts.example.com/v1/tts")
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"content-type": "audio/mpeg"}
+        mock_resp.content = b"ID3-mock-mp3"
+        mock_resp.raise_for_status = MagicMock()
+
+        async def mock_post(*args, **kwargs):
+            return mock_resp
+
+        with caplog.at_level(logging.INFO, logger="backend.app.tts"):
+            with patch("httpx.AsyncClient.post", side_effect=mock_post):
+                resp = client.post("/api/tts", json={"text": "ঠিক আছে?", "language": "benglish"})
+        assert resp.status_code == 200
+        assert "Calling Gnani TTS url=https://tts.example.com/v1/tts lang=bn-IN" in caplog.text
 
     def test_extract_live_mocked_success(self, client, monkeypatch):
         from pydantic import SecretStr
@@ -760,6 +1230,241 @@ class TestTTS:
         resp = client.post("/api/tts", json={"text": "Namaste", "language": "hinglish"})
         assert resp.status_code == 503
 
+    def test_extract_expected_field_returns_only_single_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_THINKING", "")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"weight_kg": 64.0})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "weight_kg",
+                    "beneficiary_name": "Meena Kumari",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": 64.0}
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert getattr(call_cfg, "thinking_config", None) is None
+        assert "Meena Kumari" in call_cfg.system_instruction
+        assert "Ignore names" in call_cfg.system_instruction
+
+    def test_extract_expected_field_handles_unparseable_output_safely(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        bad_resp = MagicMock()
+        bad_resp.text = json.dumps({"weight_kg": "unclear"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = bad_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "expected_field": "weight_kg"},
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": None}
+
+    def test_extract_expected_field_passes_today_and_rejects_invalid_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        today_str = date.today().isoformat()
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"next_visit_date": today_str})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "today": today_str,
+                    "expected_field": "next_visit_date",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "next_visit_date", "value": today_str}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert today_str in call_kwargs["config"].system_instruction
+        assert today_str in call_kwargs["contents"][1]
+
+        bad_field_resp = client.post(
+            "/api/extract",
+            files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+            data={"language": "hinglish", "expected_field": "nonexistent_field"},
+        )
+        assert bad_field_resp.status_code == 422
+
+    def test_extract_returns_detected_language_and_update_patch(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "benglish",
+            "records": [{
+                "beneficiary_name": None,
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": ["fever"],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "review",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("upd.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["detected_language"] == "benglish"
+        assert data["records"][0]["is_update"] is True
+        assert data["records"][0]["target_hint"] == "review"
+        # Update patches must not generate missing-field follow-up questions
+        assert data["missing"] == []
+        assert data["followup"] is None
+
+    def test_system_prompt_includes_benglish_glossary(self):
+        from backend.app.extraction import SYSTEM_PROMPT
+        for term in ("gorbhoboti", "shishu", "bori", "ojon", "bochhor", "chhoy", "bish", "trish"):
+            assert term in SYSTEM_PROMPT
+
+    def test_extract_expected_field_beneficiary_name(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"beneficiary_name": "Sunita Devi"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("name.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "beneficiary_name",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "beneficiary_name", "value": "Sunita Devi"}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert "Ignore names" not in call_kwargs["config"].system_instruction
+        assert "beneficiary_name" in call_kwargs["config"].system_instruction
+
+    def test_extract_update_corrected_name_schema(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Meenu",
+                "corrected_name": "Meena",
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "Meenu",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("rename.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        rec = resp.json()["records"][0]
+        assert rec["is_update"] is True
+        assert rec["beneficiary_name"] == "Meenu"
+        assert rec["corrected_name"] == "Meena"
+
+    def test_tts_env_aliases_and_outbound_logging(self, client, monkeypatch, caplog):
+        import logging
+        from pydantic import SecretStr
+        from backend.app.config import _first_env, settings
+        from backend.app.tts import clear_tts_cache
+
+        monkeypatch.delenv("GNANI_API_KEY", raising=False)
+        monkeypatch.setenv("TTS_API_KEY", "alias-key")
+        monkeypatch.delenv("GNANI_TTS_URL", raising=False)
+        monkeypatch.setenv("TTS_URL", "https://tts.example.com/v1/tts")
+        assert _first_env("GNANI_API_KEY", "GNANI_TTS_API_KEY", "TTS_API_KEY") == "alias-key"
+        assert _first_env("GNANI_TTS_URL", "TTS_URL") == "https://tts.example.com/v1/tts"
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("alias-key"))
+        monkeypatch.setattr(settings, "GNANI_TTS_URL", "https://tts.example.com/v1/tts")
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"content-type": "audio/mpeg"}
+        mock_resp.content = b"ID3-mock-mp3"
+        mock_resp.raise_for_status = MagicMock()
+
+        async def mock_post(*args, **kwargs):
+            return mock_resp
+
+        with caplog.at_level(logging.INFO, logger="backend.app.tts"):
+            with patch("httpx.AsyncClient.post", side_effect=mock_post):
+                resp = client.post("/api/tts", json={"text": "ঠিক আছে?", "language": "benglish"})
+        assert resp.status_code == 200
+        assert "Calling Gnani TTS url=https://tts.example.com/v1/tts lang=bn-IN" in caplog.text
+
     def test_tts_rejects_text_over_300_chars(self, client):
         resp = client.post("/api/tts", json={"text": "a" * 301, "language": "hinglish"})
         assert resp.status_code == 422
@@ -824,3 +1529,583 @@ class TestTTS:
 
         assert resp.status_code == 502
         assert "SECRET_UPSTREAM_BODY" not in resp.text
+
+    def test_tts_logs_upstream_status_and_body_on_http_error(self, client, monkeypatch, caplog):
+        import httpx
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+
+        err_resp = httpx.Response(401, text="INVALID_VOICE_OR_TOKEN")
+        mock_post = AsyncMock(
+            side_effect=httpx.HTTPStatusError("err", request=MagicMock(), response=err_resp)
+        )
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            with caplog.at_level("WARNING"):
+                resp = client.post("/api/tts", json={"text": "SecretText", "language": "hinglish"})
+
+        assert resp.status_code == 502
+        assert "status=401" in caplog.text
+        assert "INVALID_VOICE_OR_TOKEN" in caplog.text
+        assert "SecretText" not in caplog.text
+        assert "fake-gnani-secret" not in caplog.text
+
+    def test_tts_uses_configured_voice_per_language(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+        monkeypatch.setattr(settings, "GNANI_VOICE_HINGLISH", "hi-voice-1")
+        monkeypatch.setattr(settings, "GNANI_VOICE_BENGLISH", "bn-voice-2")
+
+        mock_http_resp = MagicMock()
+        mock_http_resp.content = b"ID3-mp3"
+        mock_http_resp.headers = {"content-type": "audio/mpeg"}
+        mock_http_resp.raise_for_status = MagicMock()
+        mock_post = AsyncMock(return_value=mock_http_resp)
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            r_hi = client.post("/api/tts", json={"text": "Namaste", "language": "hinglish"})
+            r_bn = client.post("/api/tts", json={"text": "Nomoshkar", "language": "benglish"})
+
+        assert r_hi.status_code == 200
+        assert r_bn.status_code == 200
+        assert mock_post.call_count == 2
+        assert mock_post.call_args_list[0].kwargs["json"]["voice"] == "hi-voice-1"
+        assert mock_post.call_args_list[1].kwargs["json"]["voice"] == "bn-voice-2"
+
+    def test_tts_omits_voice_when_unset_and_includes_model_when_set(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+        monkeypatch.setattr(settings, "GNANI_TTS_MODEL", "vachana-tts-v1")
+        monkeypatch.setattr(settings, "GNANI_VOICE_HINGLISH", "")
+        monkeypatch.setattr(settings, "GNANI_VOICE_BENGLISH", "")
+
+        # Health must report tts_configured: true even with voice unset
+        h = client.get("/api/health").json()
+        assert h["tts_configured"] is True
+
+        mock_http_resp = MagicMock()
+        mock_http_resp.content = b"ID3-mp3"
+        mock_http_resp.headers = {"content-type": "audio/mpeg"}
+        mock_http_resp.raise_for_status = MagicMock()
+        mock_post = AsyncMock(return_value=mock_http_resp)
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            resp = client.post("/api/tts", json={"text": "नमस्ते", "language": "hinglish"})
+
+        assert resp.status_code == 200
+        sent_payload = mock_post.call_args.kwargs["json"]
+        sent_headers = mock_post.call_args.kwargs["headers"]
+        assert sent_headers["X-API-Key-ID"] == "fake-gnani-secret"
+        assert "Authorization" not in sent_headers
+        assert "voice" not in sent_payload
+        assert sent_payload["model"] == "vachana-tts-v1"
+
+    def test_tts_strips_quotes_from_api_key_and_supports_header_override(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr('  "quoted-gnani-key"  '))
+        monkeypatch.setattr(settings, "GNANI_TTS_AUTH_HEADER", "X-API-Key-ID")
+
+        mock_http_resp = MagicMock()
+        mock_http_resp.status_code = 200
+        mock_http_resp.content = b"ID3-mp3"
+        mock_http_resp.headers = {"content-type": "audio/mpeg"}
+        mock_http_resp.raise_for_status = MagicMock()
+        mock_post = AsyncMock(return_value=mock_http_resp)
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            resp = client.post("/api/tts", json={"text": "नमस्ते", "language": "hinglish"})
+
+        assert resp.status_code == 200
+        sent_headers = mock_post.call_args.kwargs["headers"]
+        assert sent_headers["X-API-Key-ID"] == "quoted-gnani-key"
+
+    def test_tts_retries_with_vachana_defaults_on_422(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+        monkeypatch.setattr(settings, "GNANI_TTS_MODEL", "")
+        monkeypatch.setattr(settings, "GNANI_VOICE_HINGLISH", "")
+
+        resp_422 = MagicMock()
+        resp_422.status_code = 422
+        resp_422.text = "missing speaker/model"
+
+        resp_200 = MagicMock()
+        resp_200.status_code = 200
+        resp_200.content = b"ID3-mp3"
+        resp_200.headers = {"content-type": "audio/mpeg"}
+        resp_200.raise_for_status = MagicMock()
+
+        mock_post = AsyncMock(side_effect=[resp_422, resp_200])
+        with patch("httpx.AsyncClient.post", mock_post):
+            resp = client.post("/api/tts", json={"text": "नमस्ते", "language": "hinglish"})
+
+        assert resp.status_code == 200
+        assert mock_post.call_count == 2
+        retry_payload = mock_post.call_args_list[1].kwargs["json"]
+        assert retry_payload["model"] == "timbre-v2.5"
+        assert retry_payload["voice"] == "Nalini"
+        assert retry_payload["speaker"] == "Nalini"
+
+    def test_tts_empty_after_quote_strip_returns_503_and_logs_warning(self, client, monkeypatch, caplog):
+        import logging
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr('  ""  '))
+        mock_post = AsyncMock()
+
+        with caplog.at_level(logging.WARNING, logger="backend.app.tts"):
+            with patch("httpx.AsyncClient.post", mock_post):
+                resp = client.post("/api/tts", json={"text": "नमस्ते", "language": "hinglish"})
+
+        assert resp.status_code == 503
+        assert "Skipping Gnani TTS: GNANI_API_KEY is empty" in caplog.text
+        mock_post.assert_not_called()
+
+    def test_tts_parses_sse_data_chunks(self, client, monkeypatch):
+        import base64
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        from backend.app.tts import clear_tts_cache
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("fake-gnani-secret"))
+
+        chunk1 = base64.b64encode(b"ID3").decode()
+        chunk2 = base64.b64encode(b"-audio").decode()
+        sse_body = (
+            f"data: {json.dumps({'audio': chunk1})}\n\n"
+            f"data: {json.dumps({'data': chunk2})}\n\n"
+            "data: [DONE]\n\n"
+        )
+        mock_http_resp = MagicMock()
+        mock_http_resp.status_code = 200
+        mock_http_resp.headers = {"content-type": "text/event-stream; charset=utf-8"}
+        mock_http_resp.text = sse_body
+        mock_http_resp.raise_for_status = MagicMock()
+        mock_post = AsyncMock(return_value=mock_http_resp)
+
+        with patch("httpx.AsyncClient.post", mock_post):
+            resp = client.post("/api/tts", json={"text": "नमस्ते", "language": "hinglish"})
+
+        assert resp.status_code == 200
+        assert resp.content == b"ID3-audio"
+
+
+# ==================== Voice latency & fallback model ====================
+
+def _make_wav_seconds(seconds: float) -> bytes:
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * int(16000 * seconds))
+    return buf.getvalue()
+
+
+class TestLatencyAndFallback:
+    def test_command_rejects_audio_over_4_seconds(self, client):
+        import shutil
+        if not shutil.which("ffprobe"):
+            pytest.skip("ffprobe not installed")
+        long_cmd_wav = _make_wav_seconds(5.0)
+        resp = client.post(
+            "/api/command",
+            files={"audio": ("cmd.wav", io.BytesIO(long_cmd_wav), "audio/wav")},
+            data={"language": "hinglish", "context": "consent"},
+        )
+        assert resp.status_code == 413
+
+    def test_command_small_output_limit_and_no_retry(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = RuntimeError("boom")
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/command",
+                files={"audio": ("cmd.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "context": "consent"},
+            )
+        assert resp.status_code == 502
+        # No retry on /api/command
+        assert mock_client.models.generate_content.call_count == 1
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert call_cfg.max_output_tokens == 50
+        assert getattr(call_cfg, "thinking_config", None) is None
+
+    def test_extract_no_thinking_config_by_default(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_THINKING", "")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"language_mix": "hinglish", "records": []})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("note.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert call_cfg.max_output_tokens == 600
+        assert getattr(call_cfg, "thinking_config", None) is None
+
+    def test_command_400_config_field_retries_without_optional_fields(self, client, monkeypatch, caplog):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"intent": "yes"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = [
+            RuntimeError("400 INVALID_ARGUMENT: unknown field max_output_tokens"),
+            ok_resp,
+        ]
+
+        with patch("google.genai.Client", return_value=mock_client):
+            with caplog.at_level("WARNING"):
+                wav_data = _make_valid_wav()
+                resp = client.post(
+                    "/api/command",
+                    files={"audio": ("cmd.wav", io.BytesIO(wav_data), "audio/wav")},
+                    data={"language": "hinglish", "context": "consent"},
+                )
+        assert resp.status_code == 200
+        assert resp.json()["intent"] == "yes"
+        assert mock_client.models.generate_content.call_count == 2
+        assert "max_output_tokens" in caplog.text
+        second_cfg = mock_client.models.generate_content.call_args_list[1].kwargs["config"]
+        assert getattr(second_cfg, "max_output_tokens", None) is None
+
+    def test_extract_uses_fallback_model_on_503(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "gemini-2.0-flash-lite")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Pooja",
+                "category": "pregnant_woman",
+                "pregnancy_month": 9,
+                "age_months": None,
+                "weight_kg": 58.0,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": "2026-12-20",
+                "uncertain_fields": [],
+                "readback_text": ""
+            }]
+        })
+
+        def _gen(**kwargs):
+            if kwargs["model"] == settings.GEMINI_MODEL:
+                raise RuntimeError("503 UNAVAILABLE")
+            return ok_resp
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = _gen
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("note.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "today": date.today().isoformat()},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["records"][0]["beneficiary_name"] == "Pooja"
+
+    def test_extract_returns_503_when_model_unavailable(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "")
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("note.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 503
+
+    def test_extract_expected_field_returns_only_single_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+        monkeypatch.setattr(settings, "GEMINI_THINKING", "")
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"weight_kg": 64.0})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "weight_kg",
+                    "beneficiary_name": "Meena Kumari",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": 64.0}
+        call_cfg = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert getattr(call_cfg, "thinking_config", None) is None
+        assert "Meena Kumari" in call_cfg.system_instruction
+        assert "Ignore names" in call_cfg.system_instruction
+
+    def test_extract_expected_field_handles_unparseable_output_safely(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        bad_resp = MagicMock()
+        bad_resp.text = json.dumps({"weight_kg": "unclear"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = bad_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish", "expected_field": "weight_kg"},
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "weight_kg", "value": None}
+
+    def test_extract_expected_field_passes_today_and_rejects_invalid_field(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        today_str = date.today().isoformat()
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"next_visit_date": today_str})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "today": today_str,
+                    "expected_field": "next_visit_date",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "next_visit_date", "value": today_str}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert today_str in call_kwargs["config"].system_instruction
+        assert today_str in call_kwargs["contents"][1]
+
+        bad_field_resp = client.post(
+            "/api/extract",
+            files={"audio": ("ans.wav", io.BytesIO(wav_data), "audio/wav")},
+            data={"language": "hinglish", "expected_field": "nonexistent_field"},
+        )
+        assert bad_field_resp.status_code == 422
+
+    def test_extract_returns_detected_language_and_update_patch(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "benglish",
+            "records": [{
+                "beneficiary_name": None,
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": ["fever"],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "review",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("upd.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["detected_language"] == "benglish"
+        assert data["records"][0]["is_update"] is True
+        assert data["records"][0]["target_hint"] == "review"
+        # Update patches must not generate missing-field follow-up questions
+        assert data["missing"] == []
+        assert data["followup"] is None
+
+    def test_system_prompt_includes_benglish_glossary(self):
+        from backend.app.extraction import SYSTEM_PROMPT
+        for term in ("gorbhoboti", "shishu", "bori", "ojon", "bochhor", "chhoy", "bish", "trish"):
+            assert term in SYSTEM_PROMPT
+
+    def test_extract_expected_field_beneficiary_name(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({"beneficiary_name": "Sunita Devi"})
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("name.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={
+                    "language": "hinglish",
+                    "expected_field": "beneficiary_name",
+                },
+            )
+        assert resp.status_code == 200
+        assert resp.json() == {"field": "beneficiary_name", "value": "Sunita Devi"}
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert "Ignore names" not in call_kwargs["config"].system_instruction
+        assert "beneficiary_name" in call_kwargs["config"].system_instruction
+
+    def test_extract_update_corrected_name_schema(self, client, monkeypatch):
+        from pydantic import SecretStr
+        from backend.app.config import settings
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("fake-test-key"))
+
+        ok_resp = MagicMock()
+        ok_resp.text = json.dumps({
+            "language_mix": "hinglish",
+            "records": [{
+                "beneficiary_name": "Meenu",
+                "corrected_name": "Meena",
+                "category": None,
+                "pregnancy_month": None,
+                "age_months": None,
+                "weight_kg": None,
+                "height_cm": None,
+                "bp_status": None,
+                "symptoms": [],
+                "supplements": [],
+                "referral": {"referred": False, "to": None},
+                "next_visit_date": None,
+                "uncertain_fields": [],
+                "readback_text": "",
+                "is_update": True,
+                "target_hint": "Meenu",
+            }]
+        })
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = ok_resp
+
+        with patch("google.genai.Client", return_value=mock_client):
+            wav_data = _make_valid_wav()
+            resp = client.post(
+                "/api/extract",
+                files={"audio": ("rename.wav", io.BytesIO(wav_data), "audio/wav")},
+                data={"language": "hinglish"},
+            )
+        assert resp.status_code == 200
+        rec = resp.json()["records"][0]
+        assert rec["is_update"] is True
+        assert rec["beneficiary_name"] == "Meenu"
+        assert rec["corrected_name"] == "Meena"
+
+    def test_tts_env_aliases_and_outbound_logging(self, client, monkeypatch, caplog):
+        import logging
+        from pydantic import SecretStr
+        from backend.app.config import _first_env, settings
+        from backend.app.tts import clear_tts_cache
+
+        monkeypatch.delenv("GNANI_API_KEY", raising=False)
+        monkeypatch.setenv("TTS_API_KEY", "alias-key")
+        monkeypatch.delenv("GNANI_TTS_URL", raising=False)
+        monkeypatch.setenv("TTS_URL", "https://tts.example.com/v1/tts")
+        assert _first_env("GNANI_API_KEY", "GNANI_TTS_API_KEY", "TTS_API_KEY") == "alias-key"
+        assert _first_env("GNANI_TTS_URL", "TTS_URL") == "https://tts.example.com/v1/tts"
+
+        clear_tts_cache()
+        monkeypatch.setattr(settings, "GNANI_API_KEY", SecretStr("alias-key"))
+        monkeypatch.setattr(settings, "GNANI_TTS_URL", "https://tts.example.com/v1/tts")
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"content-type": "audio/mpeg"}
+        mock_resp.content = b"ID3-mock-mp3"
+        mock_resp.raise_for_status = MagicMock()
+
+        async def mock_post(*args, **kwargs):
+            return mock_resp
+
+        with caplog.at_level(logging.INFO, logger="backend.app.tts"):
+            with patch("httpx.AsyncClient.post", side_effect=mock_post):
+                resp = client.post("/api/tts", json={"text": "ঠিক আছে?", "language": "benglish"})
+        assert resp.status_code == 200
+        assert "Calling Gnani TTS url=https://tts.example.com/v1/tts lang=bn-IN" in caplog.text

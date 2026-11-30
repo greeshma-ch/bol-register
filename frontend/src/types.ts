@@ -25,6 +25,9 @@ export interface ExtractionRecord {
   next_visit_offset_days?: number | null;
   uncertain_fields: string[];
   readback_text: string;
+  is_update?: boolean;
+  target_hint?: string | null;
+  corrected_name?: string | null;
 }
 
 export interface MissingFieldInfo {
@@ -38,6 +41,9 @@ export interface ExtractAPIResponse {
   missing: MissingFieldInfo[];
   followup: string | null;
   plausibility_flags?: Record<string, string[]>;
+  detected_language?: 'hinglish' | 'benglish' | null;
+  field?: string;
+  value?: string | number | null;
 }
 
 export interface CommandResponse {

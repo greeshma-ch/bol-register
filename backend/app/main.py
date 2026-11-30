@@ -17,13 +17,21 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .schemas import TTSRequest
 from .security import SecurityMiddleware
-from .extraction import build_extract_response, call_model_extract
+from .extraction import (
+    _ALLOWED_FOLLOWUP_FIELDS,
+    build_extract_response,
+    call_model_extract,
+    call_model_extract_field,
+    is_429_error,
+    is_503_error,
+)
 from .commands import interpret_command
 from .export import export_xlsx
 from .samples import get_samples
-from .tts import synthesize_speech
+from .tts import TTSNotConfiguredError, synthesize_speech
 from .audio import (
     MAX_AUDIO_SECONDS,
+    MAX_COMMAND_SECONDS,
     MAX_UPLOAD_BYTES,
     get_audio_duration_seconds,
     normalise_audio,
@@ -128,7 +136,7 @@ async def samples():
 
 
 async def _read_and_validate_audio(
-    audio: UploadFile, request_id: str
+    audio: UploadFile, request_id: str, max_seconds: int = MAX_AUDIO_SECONDS
 ) -> tuple[bytes, str] | JSONResponse:
     """Validate MIME, stream-cap size, verify magic bytes, check duration, and normalise."""
     content_type = audio.content_type or "application/octet-stream"
@@ -172,10 +180,10 @@ async def _read_and_validate_audio(
 
     if shutil.which("ffprobe"):
         duration = get_audio_duration_seconds(audio_data, ext=ext)
-        if duration > MAX_AUDIO_SECONDS:
+        if duration > max_seconds:
             return JSONResponse(
                 status_code=413,
-                content={"detail": "Audio too long. Maximum 35 seconds.", "request_id": request_id},
+                content={"detail": f"Audio too long. Maximum {max_seconds} seconds.", "request_id": request_id},
             )
 
     if shutil.which("ffmpeg"):
@@ -198,6 +206,8 @@ async def extract(
     audio: UploadFile = File(...),
     language: str = Form("hinglish"),
     today: str = Form(""),
+    expected_field: str = Form(""),
+    beneficiary_name: str = Form(""),
 ):
     request_id = str(uuid.uuid4())[:8]
 
@@ -226,11 +236,31 @@ async def extract(
         )
 
     try:
+        if expected_field:
+            ef = expected_field.strip()
+            if ef not in _ALLOWED_FOLLOWUP_FIELDS:
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": "Unsupported expected_field.", "request_id": request_id},
+                )
+            return await call_model_extract_field(
+                audio_data, content_type, today_str, ef, beneficiary_name.strip()
+            )
         extraction = await call_model_extract(audio_data, content_type, today_str, language)
         result = build_extract_response(extraction, language)
         return result.model_dump()
-    except Exception:
+    except Exception as exc:
         logger.warning("Extraction failed [%s]", request_id)
+        if is_503_error(exc):
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Service busy. Please try again.", "request_id": request_id},
+            )
+        if is_429_error(exc):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Service busy. Rate limit reached.", "request_id": request_id},
+            )
         return JSONResponse(
             status_code=502,
             content={"detail": "Extraction failed. Please try again.", "request_id": request_id},
@@ -252,7 +282,7 @@ async def command(
     if context not in ("consent", "confirm", "correct"):
         context = "consent"
 
-    validated = await _read_and_validate_audio(audio, request_id)
+    validated = await _read_and_validate_audio(audio, request_id, max_seconds=MAX_COMMAND_SECONDS)
     if isinstance(validated, JSONResponse):
         return validated
     audio_data, content_type = validated
@@ -288,6 +318,11 @@ async def tts(body: TTSRequest):
     try:
         audio_bytes, media_type = await synthesize_speech(body.text, body.language)
         return Response(content=audio_bytes, media_type=media_type)
+    except TTSNotConfiguredError:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "TTS not configured.", "request_id": request_id},
+        )
     except Exception:
         return JSONResponse(
             status_code=502,
