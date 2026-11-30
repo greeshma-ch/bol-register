@@ -1,87 +1,41 @@
-# Bol Register (बोल Register)
+# Bol Register
 
-A voice-first Anganwadi home-visit register prototype built for Hinglish (Hindi-English) and Benglish (Bengali-English) speech.
+**Voice-First Bilingual Home-Visit Register for Anganwadi Workers**  
+*Built for the India Runs on Voice Hackathon • Theme: Healthcare Access (Prototype)*
 
-> **Prototype notice:** The register columns, extraction schema, and `backend/data/sample_growth_reference.json` are illustrative sample placeholders for demonstration only—not official clinical or government register standards.
+Bol Register enables Anganwadi workers to log maternal and child home visits by speaking naturally in everyday **Hinglish** or **Benglish**, verifying missing details and numbers aloud before saving, and exporting supervisor-ready Excel registers.
 
 ---
 
-## One-Command Start
+## Why Bol Register?
+
+Poshan Tracker supports 24 UI languages, yet data entry on small phones remains keyboard-first and field-by-field—forcing frontline workers to juggle physical registers, weighing scales, and nested dropdowns during home visits.
+
+Bol Register adapts the register to how workers actually speak:
+1. **Verbal Consent:** Confirms spoken consent (`"Haan"`) hands-free before logging a visit.
+2. **One-Sentence Mixed-Language Capture:** Workers speak naturally (e.g., *"Sunita Devi, saat mahina, weight 52, iron goli 30 di"* or *"Raju, dui bochhor, ojon shat point paanch kilo, jor ache"*).
+3. **Single-Field Spoken Follow-Up:** If a mandatory field (such as weight or next visit date) is missing, the app asks one targeted question in the same language mix and merges the answer in-place without duplicating rows.
+4. **Spoken Read-Back & Named Edits:** Reads extracted details aloud before saving (`Save karo / Badlo / Cancel` or `"Haan, save karo"`). Supports post-save corrections and name spelling fixes (e.g., *"Meena Kumari ka weight 55 kar do"*), requiring a beneficiary name to prevent accidental row overwrites.
+5. **Supervisor Review Flags & Excel Export:** Flags unusual child weights or danger symptoms as `Review` (non-diagnostic triage aid) and exports clean `.xlsx` spreadsheets.
+
+---
+
+## Tech Stack & Architecture
+
+- **Frontend:** React, TypeScript, Vite, Web Speech API (`SpeechRecognition` for `hi-IN`/`bn-IN` commands + `speechSynthesis` for script-aware Hindi/Bengali read-back), client-side `.xlsx` export.
+- **Backend:** Python, FastAPI, Google GenAI SDK (`google-genai` using a Flash-Lite-class multimodal model with strict Pydantic JSON schemas), `ffmpeg` audio normalization, `openpyxl`.
+- **Resilience & Zero-Key Sample Mode:**
+  - Client-side `SpeechRecognition` automatically falls back to a 2.5 s audio clip routed to `POST /api/command`, followed by on-screen touch buttons (`Haan / Na`, `Save karo / Badlo / Cancel`).
+  - Strict mic locking (`250 ms` post-TTS buffer + echo transcript filtering) prevents the app from capturing its own spoken prompts.
+  - Built-in **Sample Mode** (`/api/samples`) replays recorded Hinglish and Benglish visits end-to-end with zero API keys required.
+
+---
+
+## Quick Start
+
+### Option 1: Zero-Key Demo Mode (Docker)
+
+Run the full application with pre-recorded Hinglish and Benglish samples—no API keys needed:
 
 ```bash
 docker compose up --build
-```
-
-Open **`http://localhost:3000`** in your browser. No environment variables or `.env` file are required to start.
-
----
-
-## No-Key Behaviour (Sample Mode)
-
-When `GEMINI_API_KEY` is not set:
-- `/api/health` reports `{"status": "ok", "llm_configured": false, "mode": "sample"}`.
-- The app displays a persistent amber banner: **"Gemini key not set. Running recorded samples (not live)."**
-- Tapping the floating mic button opens the **Replay sample** menu containing the 12 test utterances from `docs/voice_register_prompt_and_tests.md`.
-- Selecting a sample plays through the read-back, on-screen confirmation buttons (`Save` / `Change` / `Cancel`), table insertion (labelled `sample`), and `.xlsx` Excel export.
-
----
-
-## Adding a Live Gemini API Key
-
-1. Copy `.env.example` to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-2. Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`, default `gemini-2.0-flash`) in `.env`.
-3. Restart:
-   ```bash
-   docker compose up --build
-   ```
-
-> **Microphone & Secure Context:** Browser `MediaRecorder` / `getUserMedia` requires a secure context. `http://localhost:3000` qualifies as a secure context, whereas accessing the app over a LAN IP on plain `http://` does not (the app detects `window.isSecureContext === false` and displays a warning). Use HTTPS or `localhost` for live microphone capture.
-
----
-
-## Architecture
-
-Single-origin container on port `3000` (multi-stage `Dockerfile`):
-- **Frontend (`frontend/`):** React 18, TypeScript, Vite, Tailwind CSS. Built into static assets served by FastAPI.
-- **Backend (`backend/app/`):** Python 3.12, FastAPI, Pydantic v2, `google-genai`, `openpyxl`, `ffmpeg` (16 kHz mono WAV normalisation).
-- **Deterministic logic in code (`validation.py`):** Required fields per beneficiary category, follow-up question templates (`hinglish` / `benglish`), Hindi/Bengali number-word helpers, plausibility checks, and sample growth-reference comparison (`Review` tag for supervisor). The model only extracts JSON; it never decides missing fields or gives medical advice.
-
-### API Endpoints
-
-| Route | Purpose |
-|---|---|
-| `GET /api/health` | Status and `llm_configured` boolean (`live` \| `sample`) |
-| `GET /api/samples` | 12 synthetic sample utterances with expected extractions |
-| `POST /api/extract` | Multipart audio (`audio`, `language`, `today`) -> validated records + `missing` + `followup` |
-| `POST /api/command` | Multipart audio (`audio`, `language`, `context`) -> `{intent}` |
-| `POST /api/export` | JSON rows -> `.xlsx` download |
-
----
-
-## Security Notes
-
-- `GEMINI_API_KEY` is read server-side only via `SecretStr`; never logged, returned in responses, or bundled into frontend assets.
-- Uploads are restricted to audio MIME types, verified by magic bytes, stream-capped at **2 MB**, duration-capped at **35 s** (via `ffprobe`), and normalised with `ffmpeg` (`shell=False`, 10 s timeout, temp files deleted in `finally`).
-- Per-IP rate limit (`RATE_LIMIT_PER_MIN=12`), global daily cap (`DAILY_REQUEST_CAP=300`), max 4 concurrent model calls, 25 s upstream timeout with at most 1 retry.
-- Excel export neutralises formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`).
-- Security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy: microphone=(self)`) on all responses; `/docs` and `/openapi.json` disabled unless `ENABLE_DOCS=1`.
-- Optional `APP_ACCESS_CODE` checked via `hmac.compare_digest` on `X-Access-Code`.
-
----
-
-## Verification
-
-- **Windows (PowerShell):** `powershell -ExecutionPolicy Bypass -File scripts\verify.ps1`
-- **Linux / macOS (Bash):** `bash scripts/verify.sh`
-
-Runs backend tests (`pytest`), frontend tests (`vitest`), secret scan (`check_secrets`), Docker build & startup with no `.env`, `/api/health` verification, and built-bundle secret scanning.
-
----
-
-## Limitations
-
-- Live Gemini extraction, mobile microphone behaviour, Bengali TTS voice availability (`bn-IN`), and rural-accent accuracy have not been tested against a live API key or physical phone in this build.
-- The simulated offline mode is an in-memory session toggle (`Pending sync` rows sync when switched back to Online); there is no persistent IndexedDB/ServiceWorker background sync. See `HANDOFF.md` for details.
