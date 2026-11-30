@@ -1,4 +1,5 @@
 import { ExtractionRecord, Language, Sample, SampleFollowupAnswer } from '../types';
+import ttsPhrases from '../tts_phrases.json';
 
 export const REQUIRED_FIELDS: Record<string, Array<keyof ExtractionRecord>> = {
   pregnant_woman: ['beneficiary_name', 'pregnancy_month', 'weight_kg', 'next_visit_date'],
@@ -7,24 +8,14 @@ export const REQUIRED_FIELDS: Record<string, Array<keyof ExtractionRecord>> = {
   adolescent_girl: ['beneficiary_name', 'weight_kg'],
 };
 
-export const FOLLOWUP_QUESTIONS: Record<Language, Record<string, string>> = {
-  hinglish: {
-    category: 'Ye kaun hai: garbhwati, doodh pilane wali maa, ya bachcha?',
-    beneficiary_name: 'Naam kya hai?',
-    pregnancy_month: 'Kitne mahine ki pregnant hai?',
-    age_months: 'Bachche ki umar kitni hai?',
-    weight_kg: 'Weight kitna tha?',
-    next_visit_date: 'Next visit kab hai?',
-  },
-  benglish: {
-    category: 'Eta ke: pregnant, dudh khaway ma, na baccha?',
-    beneficiary_name: 'Naam ki?',
-    pregnancy_month: 'Koto mash pregnant?',
-    age_months: 'Bachhar boyosh koto?',
-    weight_kg: 'Ojon koto chhilo?',
-    next_visit_date: 'Porer visit kobe?',
-  },
-};
+const FOLLOWUP_PHRASE_KEYS = {
+  category: 'followup_category',
+  beneficiary_name: 'followup_beneficiary_name',
+  pregnancy_month: 'followup_pregnancy_month',
+  age_months: 'followup_age_months',
+  weight_kg: 'followup_weight_kg',
+  next_visit_date: 'followup_next_visit_date',
+} as const;
 
 export function firstMissingField(rec: ExtractionRecord): string | null {
   if (!rec.category) return 'category';
@@ -39,7 +30,13 @@ export function firstMissingField(rec: ExtractionRecord): string | null {
 }
 
 export function getFollowupQuestion(field: string, language: Language): string {
-  return FOLLOWUP_QUESTIONS[language]?.[field] || '';
+  const key = FOLLOWUP_PHRASE_KEYS[field as keyof typeof FOLLOWUP_PHRASE_KEYS];
+  return key ? ttsPhrases[language][key].display : '';
+}
+
+export function getFollowupSpeak(field: string, language: Language): string {
+  const key = FOLLOWUP_PHRASE_KEYS[field as keyof typeof FOLLOWUP_PHRASE_KEYS];
+  return key ? ttsPhrases[language][key].speak : '';
 }
 
 export function addDaysISO(baseDate: Date, offsetDays: number): string {

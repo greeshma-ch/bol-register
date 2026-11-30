@@ -1,0 +1,118 @@
+{
+  "hinglish": {
+    "consent": {
+      "display": "Parivar ki sahmati mili? Haan ya na boliye.",
+      "speak": "परिवार की सहमति मिली? हाँ या ना बोलिये।"
+    },
+    "followup_category": {
+      "display": "Ye kaun hai: garbhwati, doodh pilane wali maa, ya bachcha?",
+      "speak": "ये कौन है: गर्भवती, दूध पिलाने वाली माँ, या बच्चा?"
+    },
+    "followup_beneficiary_name": {
+      "display": "Naam kya hai?",
+      "speak": "नाम क्या है?"
+    },
+    "followup_pregnancy_month": {
+      "display": "Kitne mahine ki pregnant hai?",
+      "speak": "कितने महीने की प्रेग्नेंट है?"
+    },
+    "followup_age_months": {
+      "display": "Bachche ki umar kitni hai?",
+      "speak": "बच्चे की उम्र कितनी है?"
+    },
+    "followup_weight_kg": {
+      "display": "Weight kitna tha?",
+      "speak": "वेट कितना था?"
+    },
+    "followup_next_visit_date": {
+      "display": "Next visit kab hai?",
+      "speak": "नेक्स्ट विज़िट कब है?"
+    },
+    "retry_audio": {
+      "display": "Awaaz saaf nahi aayi, ek baar phir boliye.",
+      "speak": "आवाज़ साफ़ नहीं आई, एक बार फिर बोलिये।"
+    },
+    "ask_change": {
+      "display": "Kya badlana hai?",
+      "speak": "क्या बदलना है?"
+    },
+    "no_data_found": {
+      "display": "Register ke liye kuch nahi mila.",
+      "speak": "रजिस्टर के लिए कुछ नहीं मिला।"
+    },
+    "saved": {
+      "display": "Entry save ho gayi!",
+      "speak": "एंट्री सेव हो गई!"
+    },
+    "saved_offline": {
+      "display": "Offline mode, entry queued.",
+      "speak": "ऑफ़लाइन मोड, एंट्री क्यू हो गई।"
+    },
+    "cancelled": {
+      "display": "Entry cancel ki gayi.",
+      "speak": "एंट्री कैंसिल की गई।"
+    },
+    "closing_question": {
+      "display": "Theek hai?",
+      "speak": "ठीक है?"
+    }
+  },
+  "benglish": {
+    "consent": {
+      "display": "Poribaar er shommoti peyechen? Haan ba na bolun.",
+      "speak": "পরিবারের সম্মতি পেয়েছেন? হ্যাঁ বা না বলুন।"
+    },
+    "followup_category": {
+      "display": "Eta ke: pregnant, dudh khaway ma, na baccha?",
+      "speak": "এটা কে: প্রেগন্যান্ট, দুধ খাওয়ানো মা, না বাচ্চা?"
+    },
+    "followup_beneficiary_name": {
+      "display": "Naam ki?",
+      "speak": "নাম কী?"
+    },
+    "followup_pregnancy_month": {
+      "display": "Koto mash pregnant?",
+      "speak": "কত মাস প্রেগন্যান্ট?"
+    },
+    "followup_age_months": {
+      "display": "Bachhar boyosh koto?",
+      "speak": "বাচ্চার বয়স কত?"
+    },
+    "followup_weight_kg": {
+      "display": "Ojon koto chhilo?",
+      "speak": "ওজন কত ছিল?"
+    },
+    "followup_next_visit_date": {
+      "display": "Porer visit kobe?",
+      "speak": "পরের ভিজিট কবে?"
+    },
+    "retry_audio": {
+      "display": "Awaaj porishkar shona gelo na, abar bolun.",
+      "speak": "আওয়াজ পরিষ্কার শোনা গেল না, আবার বলুন।"
+    },
+    "ask_change": {
+      "display": "Ki bodlate hobe?",
+      "speak": "কী বদলাতে হবে?"
+    },
+    "no_data_found": {
+      "display": "Register er jonyo kichhu paowa jay ni.",
+      "speak": "রেজিস্টারের জন্য কিছু পাওয়া যায়নি।"
+    },
+    "saved": {
+      "display": "Entry save hoye geche!",
+      "speak": "এন্ট্রি সেভ হয়ে গেছে!"
+    },
+    "saved_offline": {
+      "display": "Offline mode, entry queued.",
+      "speak": "অফলাইন মোড, এন্ট্রি কিউ হয়েছে।"
+    },
+    "cancelled": {
+      "display": "Entry batil kora hoyeche.",
+      "speak": "এন্ট্রি বাতিল করা হয়েছে।"
+    },
+    "closing_question": {
+      "display": "Thik ache?",
+      "speak": "ঠিক আছে?"
+    }
+  }
+}

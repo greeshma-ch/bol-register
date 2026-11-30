@@ -8,10 +8,15 @@ import {
 } from './api';
 import { recordToRow, checkPlausibilityClient } from './state/helpers';
 import { LABELS } from './state/i18n';
-import { buildReadbackFromRecord } from './state/readback';
+import {
+  buildReadbackFromRecord,
+  buildReadbackSpeakText,
+  getPhraseSpeak,
+} from './state/readback';
 import {
   firstMissingField,
   getFollowupQuestion,
+  getFollowupSpeak,
   resolveSampleDates,
   applySampleFollowupAnswer,
   mergeLiveFollowupRecord,
@@ -131,8 +136,9 @@ function App() {
     const allUncertain = Array.from(new Set([...(rec.uncertain_fields || []), ...plausibilityFlags]));
     const hasUncertain = allUncertain.length > 0;
 
-    // Build read-back deterministically in code from extracted fields, ignoring rec.readback_text
+    // Build Roman display read-back and native-script TTS read-back from extracted fields
     const formattedReadback = buildReadbackFromRecord(rec, lang);
+    const speakReadback = buildReadbackSpeakText(rec, lang);
     const prefix = records.length > 1 ? `(${idx + 1}/${records.length}) ` : '';
     const displayMessage = hasUncertain
       ? `${prefix}${formattedReadback} [${allUncertain.join(', ')}]`
@@ -141,7 +147,7 @@ function App() {
     setSampleAnswerText('');
     setMicState('speaking');
     setStatusMessage(displayMessage);
-    await speakText(formattedReadback, lang);
+    await speakText(speakReadback, lang);
 
     setMicState('confirm');
     pendingContextRef.current = 'confirm';
@@ -245,7 +251,7 @@ function App() {
           await handleSaveAction();
         } else if (result.intent === 'change') {
           setStatusMessage(lt.askChange);
-          await speakText(lt.askChange, language);
+          await speakText(getPhraseSpeak('ask_change', language), language);
           setEditingRecord(currentRecords[currentRecordIndex] || null);
           setShowManualModal(true);
           setMicState('idle');
@@ -286,7 +292,7 @@ function App() {
           pendingFollowupFieldRef.current = nextMissing;
           setMicState('speaking');
           setStatusMessage(question);
-          await speakText(question, language);
+          await speakText(getFollowupSpeak(nextMissing, language), language);
           pendingContextRef.current = 'followup';
           setMicState('listening');
           setStatusMessage(lt.answerPrompt);
@@ -313,7 +319,7 @@ function App() {
           setEmptyRetryCount(nextRetry);
           setMicState('speaking');
           setStatusMessage(lt.retryAudio);
-          await speakText(lt.retryAudio, language);
+          await speakText(getPhraseSpeak('retry_audio', language), language);
           setMicState('idle');
         } else {
           setEmptyRetryCount(0);
@@ -340,12 +346,12 @@ function App() {
 
       const missingField = firstMissingField(flaggedRecords[0]);
       if (missingField) {
-        const question = response.followup || getFollowupQuestion(missingField, language);
+        const question = getFollowupQuestion(missingField, language);
         setFollowupCount(1);
         pendingFollowupFieldRef.current = missingField;
         setMicState('speaking');
         setStatusMessage(question);
-        await speakText(question, language);
+        await speakText(getFollowupSpeak(missingField, language), language);
         // Auto-reopen mic and wait for the answer
         pendingContextRef.current = 'followup';
         setMicState('listening');
@@ -394,7 +400,7 @@ function App() {
       if (!consentGiven) {
         setMicState('consent');
         setStatusMessage(t.consentPrompt);
-        speakText(t.consentPrompt, language).then(() => {
+        speakText(getPhraseSpeak('consent', language), language).then(() => {
           pendingContextRef.current = 'consent';
           startRecording();
           setMicState('listening');
@@ -442,7 +448,7 @@ function App() {
       await handleSaveAction();
     } else if (action === 'change') {
       setStatusMessage(lt.askChange);
-      await speakText(lt.askChange, language);
+      await speakText(getPhraseSpeak('ask_change', language), language);
       setEditingRecord(currentRecords[currentRecordIndex] || null);
       setShowManualModal(true);
       setMicState('idle');
@@ -470,7 +476,7 @@ function App() {
     if (records.length === 0) {
       setMicState('speaking');
       setStatusMessage(lt.noDataFound);
-      await speakText(lt.noDataFound, sampleLang);
+      await speakText(getPhraseSpeak('no_data_found', sampleLang), sampleLang);
       setMicState('idle');
       setStatusMessage('');
       setTtsFallbackNote('');
@@ -489,7 +495,7 @@ function App() {
       const question = getFollowupQuestion(missingField, sampleLang);
       setMicState('speaking');
       setStatusMessage(question);
-      await speakText(question, sampleLang);
+      await speakText(getFollowupSpeak(missingField, sampleLang), sampleLang);
 
       const scriptedAnswer = sample.followup_answers?.[missingField];
       if (!scriptedAnswer) {

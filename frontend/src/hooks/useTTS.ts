@@ -1,12 +1,11 @@
 import { Language } from '../types';
 import { postTTS } from '../api';
 import { LABELS } from '../state/i18n';
-import { toNativeScriptForTTS } from '../state/readback';
 
 export interface TTSResult {
   usedFallback: boolean;
   spokenText: string;
-  source?: 'server' | 'clip' | 'browser';
+  source?: 'clip' | 'server' | 'browser';
 }
 
 export interface SpeakOptions {
@@ -56,41 +55,41 @@ function playAudioUrl(url: string, revokeAfter = false): Promise<boolean> {
 }
 
 /**
- * Speak text with priority:
- * 1. Server TTS (POST /api/tts) if ttsConfigured
- * 2. Pre-generated clips (/audio/...) in sample mode if present in clipManifest
- * 3. Browser speechSynthesis (native script if voice exists, else Roman with note)
+ * Speak native-script text with priority:
+ * 1. Pre-generated clip (/audio/...) if present in clipManifest
+ * 2. Server TTS (POST /api/tts) if ttsConfigured
+ * 3. Browser speechSynthesis (hi-IN / bn-IN)
  */
 export async function speak(
-  romanText: string,
+  speakText: string,
   language: Language,
   onFallbackNote?: (note: string) => void,
   options?: SpeakOptions
 ): Promise<TTSResult> {
-  // 1. Server TTS if configured
-  if (options?.ttsConfigured) {
-    try {
-      const blob = await postTTS(romanText, language);
-      const url = URL.createObjectURL(blob);
-      const played = await playAudioUrl(url, true);
-      if (played) {
-        onFallbackNote?.('');
-        return { usedFallback: false, spokenText: romanText, source: 'server' };
-      }
-    } catch {
-      // Fall through to clip / browser TTS
-    }
-  }
-
-  // 2. Pre-generated clips for sample mode
-  if (options?.sampleMode && options?.clipManifest) {
-    const clipUrl = options.clipManifest[`${language}:${romanText}`];
+  // 1. Pre-generated clip first
+  if (options?.clipManifest) {
+    const clipUrl = options.clipManifest[`${language}:${speakText}`];
     if (clipUrl) {
       const played = await playAudioUrl(clipUrl, false);
       if (played) {
         onFallbackNote?.('');
-        return { usedFallback: false, spokenText: romanText, source: 'clip' };
+        return { usedFallback: false, spokenText: speakText, source: 'clip' };
       }
+    }
+  }
+
+  // 2. Server TTS second (if configured)
+  if (options?.ttsConfigured) {
+    try {
+      const blob = await postTTS(speakText, language);
+      const url = URL.createObjectURL(blob);
+      const played = await playAudioUrl(url, true);
+      if (played) {
+        onFallbackNote?.('');
+        return { usedFallback: false, spokenText: speakText, source: 'server' };
+      }
+    } catch {
+      // Fall through to browser TTS
     }
   }
 
@@ -101,15 +100,13 @@ export async function speak(
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       onFallbackNote?.(LABELS[language].noVoiceNote);
-      resolve({ usedFallback: true, spokenText: romanText, source: 'browser' });
+      resolve({ usedFallback: true, spokenText: speakText, source: 'browser' });
       return;
     }
 
     const voices = window.speechSynthesis.getVoices();
     const match = voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-
     const usedFallback = !match;
-    const spokenText = match ? toNativeScriptForTTS(romanText, language) : romanText;
 
     if (usedFallback) {
       onFallbackNote?.(LABELS[language].noVoiceNote);
@@ -117,7 +114,7 @@ export async function speak(
       onFallbackNote?.('');
     }
 
-    const utterance = new SpeechSynthesisUtterance(spokenText);
+    const utterance = new SpeechSynthesisUtterance(speakText);
     utterance.lang = targetLang;
     utterance.rate = 0.9;
     if (match) {
@@ -126,20 +123,20 @@ export async function speak(
 
     const timeout = setTimeout(() => {
       window.speechSynthesis.cancel();
-      resolve({ usedFallback, spokenText, source: 'browser' });
+      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
     }, 10000);
 
     utterance.onend = () => {
       clearTimeout(timeout);
-      resolve({ usedFallback, spokenText, source: 'browser' });
+      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
     };
     utterance.onerror = () => {
       clearTimeout(timeout);
-      resolve({ usedFallback, spokenText, source: 'browser' });
+      resolve({ usedFallback, spokenText: speakText, source: 'browser' });
     };
 
     if (import.meta.env.DEV) {
-      console.debug('[TTS]', utterance.lang, spokenText);
+      console.debug('[TTS]', utterance.lang, speakText);
     }
 
     window.speechSynthesis.speak(utterance);

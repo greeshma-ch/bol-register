@@ -1,15 +1,25 @@
 import { ExtractionRecord, Language } from '../types';
-import { LABELS } from './i18n';
+import ttsPhrases from '../tts_phrases.json';
+
+export type TTSPhraseKey = keyof (typeof ttsPhrases)['hinglish'];
+
+export function getPhraseDisplay(key: TTSPhraseKey, language: Language): string {
+  return ttsPhrases[language][key].display;
+}
+
+export function getPhraseSpeak(key: TTSPhraseKey, language: Language): string {
+  return ttsPhrases[language][key].speak;
+}
 
 const CLOSING_REGEX = /[\s,.]*(theek\s+hai|thik\s+ache|theek\s+ache)\??\s*$/i;
 
 /**
- * Ensure read-back text ends with the language's closing question exactly once:
+ * Ensure Roman display read-back text ends with the language's closing question exactly once:
  * - hinglish -> "Theek hai?"
  * - benglish -> "Thik ache?"
  */
 export function formatReadbackText(rawText: string, language: Language): string {
-  const closing = LABELS[language].closingQuestion;
+  const closing = getPhraseDisplay('closing_question', language);
   const cleaned = rawText.replace(CLOSING_REGEX, '').trim();
   if (!cleaned) {
     return closing;
@@ -18,7 +28,7 @@ export function formatReadbackText(rawText: string, language: Language): string 
   return `${normalized}. ${closing}`;
 }
 
-const SUPPLEMENT_LABELS: Record<string, string> = {
+const SUPPLEMENT_DISPLAY: Record<string, string> = {
   ifa: 'IFA',
   calcium: 'calcium',
   take_home_ration: 'take home ration',
@@ -26,9 +36,30 @@ const SUPPLEMENT_LABELS: Record<string, string> = {
   other: 'supplement',
 };
 
+const SUPPLEMENT_SPEAK: Record<Language, Record<string, string>> = {
+  hinglish: {
+    ifa: 'आईएफए',
+    calcium: 'कैल्शियम',
+    take_home_ration: 'टेक होम राशन',
+    vitamin_a: 'विटामिन ए',
+    other: 'सप्लीमेंट',
+  },
+  benglish: {
+    ifa: 'আইএফএ',
+    calcium: 'ক্যালসিয়াম',
+    take_home_ration: 'টেক হোম রেশন',
+    vitamin_a: 'ভিটামিন এ',
+    other: 'সাপ্লিমেন্ট',
+  },
+};
+
+const BP_SPEAK: Record<Language, Record<string, string>> = {
+  hinglish: { normal: 'नॉर्मल', high: 'हाई', low: 'लो' },
+  benglish: { normal: 'নর্মাল', high: 'হাই', low: 'লো' },
+};
+
 /**
- * Build read-back text deterministically in code from extracted fields,
- * ignoring any `readback_text` from sample data or from the model.
+ * Build Roman-script display read-back deterministically from extracted fields.
  */
 export function buildReadbackFromRecord(rec: ExtractionRecord, language: Language): string {
   const parts: string[] = [];
@@ -90,7 +121,7 @@ export function buildReadbackFromRecord(rec: ExtractionRecord, language: Languag
   if (rec.supplements && rec.supplements.length > 0) {
     const suppStr = rec.supplements
       .map((s) => {
-        const label = SUPPLEMENT_LABELS[s.type] || s.type;
+        const label = SUPPLEMENT_DISPLAY[s.type] || s.type;
         return s.quantity !== null && s.quantity !== undefined ? `${label} ${s.quantity}` : label;
       })
       .join(', ');
@@ -112,122 +143,101 @@ export function buildReadbackFromRecord(rec: ExtractionRecord, language: Languag
   return formatReadbackText(parts.join(', '), language);
 }
 
-// ==================== Pure letter-by-letter phonetic transliteration ====================
-// Never translates or substitutes words (e.g. "ojon" is transliterated letter-by-letter
-// as ओजोन / ওজোন, NEVER translated to "wajan" / "weight").
-// English loanwords and words with unreliable Roman letters (w, q, x, z, v) stay in Roman.
+/**
+ * Build native-script TTS read-back sentence using per-language templates
+ * (Devanagari for Hinglish, Bengali script for Benglish).
+ * Keeps names and digits as given.
+ */
+export function buildReadbackSpeakText(rec: ExtractionRecord, language: Language): string {
+  const parts: string[] = [];
 
-const ENGLISH_WORDS = new Set([
-  'weight', 'pregnant', 'normal', 'high', 'low', 'visit', 'symptoms', 'fever',
-  'calcium', 'syrup', 'height', 'refer', 'take', 'home', 'ration', 'months',
-  'cancel', 'save', 'ifa', 'phc', 'bp', 'cm', 'sample', 'answer', 'record',
-  'register', 'offline', 'online', 'mode', 'error', 'network', 'queued',
-]);
-
-interface ScriptTable {
-  vowels: Record<string, string>;
-  matras: Record<string, string>;
-  consonants: Record<string, string>;
-  virama: string;
-}
-
-const DEVANAGARI: ScriptTable = {
-  vowels: {
-    aa: 'आ', a: 'अ', ee: 'ई', ii: 'ई', i: 'इ', oo: 'ऊ', uu: 'ऊ', u: 'उ',
-    e: 'ए', ai: 'ऐ', o: 'ओ', au: 'औ',
-  },
-  matras: {
-    aa: 'ा', a: '', ee: 'ी', ii: 'ी', i: 'ि', oo: 'ू', uu: 'ू', u: 'ु',
-    e: 'े', ai: 'ै', o: 'ो', au: 'ौ',
-  },
-  consonants: {
-    chh: 'छ', ch: 'च', kh: 'ख', gh: 'घ', jh: 'झ', th: 'थ', dh: 'ध',
-    ph: 'फ', bh: 'भ', sh: 'श',
-    k: 'क', g: 'ग', j: 'ज', t: 'त', d: 'द', n: 'न', p: 'प', b: 'ब',
-    m: 'म', y: 'य', r: 'र', l: 'ल', s: 'स', h: 'ह',
-  },
-  virama: '्',
-};
-
-const BENGALI: ScriptTable = {
-  vowels: {
-    aa: 'আ', a: 'অ', ee: 'ঈ', ii: 'ঈ', i: 'ই', oo: 'ঊ', uu: 'ঊ', u: 'উ',
-    e: 'এ', ai: 'ঐ', o: 'ও', au: 'ঔ',
-  },
-  matras: {
-    aa: 'া', a: '', ee: 'ী', ii: 'ী', i: 'ি', oo: 'ূ', uu: 'ূ', u: 'ু',
-    e: 'ে', ai: 'ৈ', o: 'ো', au: 'ৌ',
-  },
-  consonants: {
-    chh: 'ছ', ch: 'চ', kh: 'খ', gh: 'ঘ', jh: 'ঝ', th: 'থ', dh: 'ধ',
-    ph: 'ফ', bh: 'ভ', sh: 'শ',
-    k: 'ক', g: 'গ', j: 'জ', t: 'ত', d: 'দ', n: 'ন', p: 'প', b: 'ব',
-    m: 'ম', y: 'য', r: 'র', l: 'ল', s: 'স', h: 'হ',
-  },
-  virama: '্',
-};
-
-const DIGRAPH_VOWELS = ['aa', 'ee', 'ii', 'oo', 'uu', 'ai', 'au'];
-const SINGLE_VOWELS = ['a', 'e', 'i', 'o', 'u'];
-const DIGRAPH_CONSONANTS = ['chh', 'ch', 'kh', 'gh', 'jh', 'th', 'dh', 'ph', 'bh', 'sh'];
-
-function transliterateWord(word: string, table: ScriptTable): string {
-  const lower = word.toLowerCase();
-  if (!/^[a-z]+$/.test(lower)) return word;
-  if (ENGLISH_WORDS.has(lower)) return word;
-  // Letters without unambiguous 1-to-1 transliteration stay in Roman
-  if (/[cqvwxz]/.test(lower.replace(/chh|ch/g, ''))) return word;
-
-  let out = '';
-  let i = 0;
-  let prevWasConsonant = false;
-
-  while (i < lower.length) {
-    // Check 2-char vowel, then 1-char vowel
-    const v2 = DIGRAPH_VOWELS.find((v) => lower.startsWith(v, i));
-    const v1 = !v2 ? SINGLE_VOWELS.find((v) => lower[i] === v) : undefined;
-    const vMatch = v2 || v1;
-    if (vMatch) {
-      if (prevWasConsonant) {
-        out += table.matras[vMatch];
-      } else {
-        out += table.vowels[vMatch];
-      }
-      prevWasConsonant = false;
-      i += vMatch.length;
-      continue;
-    }
-
-    // Check 3/2-char consonant, then 1-char consonant
-    const cMulti = DIGRAPH_CONSONANTS.find((c) => lower.startsWith(c, i));
-    const cSingle = !cMulti && table.consonants[lower[i]] ? lower[i] : undefined;
-    const cMatch = cMulti || cSingle;
-    if (cMatch) {
-      if (prevWasConsonant) {
-        out += table.virama;
-      }
-      out += table.consonants[cMatch];
-      prevWasConsonant = true;
-      i += cMatch.length;
-      continue;
-    }
-
-    // Fallback: return original Roman word untouched if unmappable
-    return word;
+  if (rec.beneficiary_name) {
+    parts.push(rec.beneficiary_name);
   }
 
-  return out;
-}
+  if (rec.pregnancy_month !== null && rec.pregnancy_month !== undefined) {
+    parts.push(
+      language === 'benglish'
+        ? `${rec.pregnancy_month} মাস প্রেগন্যান্ট`
+        : `${rec.pregnancy_month} महीना प्रेग्नेंट`
+    );
+  } else if (rec.age_months !== null && rec.age_months !== undefined) {
+    parts.push(
+      language === 'benglish'
+        ? `${rec.age_months} মাস`
+        : `${rec.age_months} महीने`
+    );
+  } else if (rec.category) {
+    const catSpeak: Record<Language, Record<string, string>> = {
+      hinglish: {
+        pregnant_woman: 'गर्भवती',
+        lactating_mother: 'दूध पिलाने वाली माँ',
+        child_under_6: 'बच्चा',
+        adolescent_girl: 'किशोरी',
+      },
+      benglish: {
+        pregnant_woman: 'গর্ভবতী',
+        lactating_mother: 'দুধ খাওয়ানো মা',
+        child_under_6: 'বাচ্চা',
+        adolescent_girl: 'কিশোরী',
+      },
+    };
+    parts.push(catSpeak[language][rec.category] || rec.category);
+  }
 
-/**
- * Transliterate Roman-script words letter-by-letter into Devanagari (hinglish)
- * or Bengali script (benglish) for TTS pronunciation.
- * Never translates or substitutes words; unmappable/English words stay Roman.
- */
-export function toNativeScriptForTTS(romanText: string, language: Language): string {
-  const table = language === 'benglish' ? BENGALI : DEVANAGARI;
-  return romanText
-    .split(/(\s+|[.,;:!?()[\]-]+)/)
-    .map((token) => (/^[A-Za-z]+$/.test(token) ? transliterateWord(token, table) : token))
-    .join('');
+  if (rec.weight_kg !== null && rec.weight_kg !== undefined) {
+    parts.push(
+      language === 'benglish'
+        ? `ওজন ${rec.weight_kg} কিলো`
+        : `वज़न ${rec.weight_kg} किलो`
+    );
+  }
+
+  if (rec.height_cm !== null && rec.height_cm !== undefined) {
+    parts.push(
+      language === 'benglish'
+        ? `উচ্চতা ${rec.height_cm} সেন্টিমিটার`
+        : `लंबाई ${rec.height_cm} सेंटीमीटर`
+    );
+  }
+
+  if (rec.bp_status) {
+    const bpVal = BP_SPEAK[language][rec.bp_status] || rec.bp_status;
+    parts.push(language === 'benglish' ? `বিপি ${bpVal}` : `बीपी ${bpVal}`);
+  }
+
+  if (rec.symptoms && rec.symptoms.length > 0) {
+    const symStr = rec.symptoms.join(', ');
+    parts.push(language === 'benglish' ? `লক্ষণ: ${symStr}` : `लक्षण: ${symStr}`);
+  }
+
+  if (rec.supplements && rec.supplements.length > 0) {
+    const suppStr = rec.supplements
+      .map((s) => {
+        const label = SUPPLEMENT_SPEAK[language][s.type] || s.type;
+        return s.quantity !== null && s.quantity !== undefined ? `${label} ${s.quantity}` : label;
+      })
+      .join(', ');
+    parts.push(suppStr);
+  }
+
+  if (rec.referral?.referred) {
+    if (language === 'benglish') {
+      parts.push(rec.referral.to ? `${rec.referral.to} রেফার` : 'রেফার');
+    } else {
+      parts.push(rec.referral.to ? `${rec.referral.to} रेफर` : 'रेफर');
+    }
+  }
+
+  if (rec.next_visit_date) {
+    parts.push(
+      language === 'benglish'
+        ? `পরের ভিজিট ${rec.next_visit_date}`
+        : `अगली विज़िट ${rec.next_visit_date}`
+    );
+  }
+
+  const closing = getPhraseSpeak('closing_question', language);
+  const body = parts.join(', ').trim();
+  return body ? `${body}। ${closing}` : closing;
 }
