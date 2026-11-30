@@ -36,3 +36,15 @@ docker-compose.override.yml
 # Temp
 *.tmp
 *.bak
+
+# Internal IDE / handoff notes
+HANDOFF.md
+handoff.md
+PLAN.md
+plan.md
+
+# Internal IDE / handoff notes
+HANDOFF.md
+handoff.md
+PLAN.md
+plan.md
